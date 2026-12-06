@@ -1,6 +1,9 @@
-//! Spriteを一度decodeし、再利用PixmapへFrameを直接合成する。
+﻿//! Spriteを一度decodeし、再利用PixmapへFrameを直接合成する。
 
-use tiny_skia::{BlendMode, Color, FilterQuality, IntRect, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{
+    BlendMode, Color, FillRule, FilterQuality, IntRect, Paint, PathBuilder, Pattern, Pixmap,
+    PixmapPaint, PixmapRef, SpreadMode, Transform,
+};
 
 use super::MotionError;
 use super::evaluate::DrawPacket;
@@ -85,31 +88,12 @@ impl Rasterizer {
     pub(super) fn render(&mut self, packets: &[DrawPacket]) -> Result<&[u8], MotionError> {
         self.frame.fill(Color::from_rgba8(0x25, 0x2a, 0x32, 0xff));
         for packet in packets {
+            if packet.opacity <= 0.0 {
+                continue;
+            }
             let cut = self.sprite.cuts.get(packet.cut_index).ok_or_else(|| {
                 MotionError::invalid("draw packet references a missing sprite cut")
             })?;
-            let width = cut.pixmap.width() as f32;
-            let height = cut.pixmap.height() as f32;
-            let top_left = packet.vertices[0];
-            let horizontal = [
-                (packet.vertices[3][0] - top_left[0]) * self.layout.scale / width,
-                (packet.vertices[3][1] - top_left[1]) * self.layout.scale / width,
-            ];
-            let vertical = [
-                (packet.vertices[1][0] - top_left[0]) * self.layout.scale / height,
-                (packet.vertices[1][1] - top_left[1]) * self.layout.scale / height,
-            ];
-            let transform = Transform::from_row(
-                horizontal[0],
-                horizontal[1],
-                vertical[0],
-                vertical[1],
-                self.layout.origin_x + top_left[0] * self.layout.scale,
-                self.layout.origin_y + top_left[1] * self.layout.scale,
-            );
-            if !transform.is_finite() {
-                return Err(MotionError::invalid("raster transform is not finite"));
-            }
             if packet.blend_mode == 2 {
                 let layer = self.multiply_layer.get_or_insert_with(|| {
                     Pixmap::new(cut.pixmap.width(), cut.pixmap.height())
@@ -132,31 +116,12 @@ impl Rasterizer {
                     Transform::identity(),
                     None,
                 );
-                self.frame.draw_pixmap(
-                    0,
-                    0,
-                    layer.as_ref(),
-                    &PixmapPaint {
-                        opacity: 1.0,
-                        blend_mode: BlendMode::Multiply,
-                        quality: FilterQuality::Bilinear,
-                    },
-                    transform,
-                    None,
-                );
+                draw_quad(&mut self.frame, layer.as_ref(), &self.layout, packet, 1.0, BlendMode::Multiply)?;
             } else {
-                self.frame.draw_pixmap(
-                    0,
-                    0,
-                    cut.pixmap.as_ref(),
-                    &PixmapPaint {
-                        opacity: packet.opacity,
-                        blend_mode: blend_mode(packet.blend_mode),
-                        quality: FilterQuality::Bilinear,
-                    },
-                    transform,
-                    None,
-                );
+                draw_quad(
+                    &mut self.frame, cut.pixmap.as_ref(), &self.layout,
+                    packet, packet.opacity, blend_mode(packet.blend_mode),
+                )?;
             }
         }
         Ok(self.frame.data())
@@ -169,6 +134,82 @@ impl Rasterizer {
     pub(super) fn rgba(&self) -> &[u8] {
         self.frame.data()
     }
+}
+
+// UV空間の対角線 u+v=1 を共有する2三角形。
+const QUAD_TRIANGLES: [[usize; 3]; 2] = [[0, 1, 3], [2, 3, 1]];
+
+pub(super) fn quad_point(vertices: &[[f32; 2]; 4], u: f32, v: f32) -> [f32; 2] {
+    let (triangle, u, v) = if u + v <= 1.0 {
+        (QUAD_TRIANGLES[0], u, v)
+    } else {
+        (QUAD_TRIANGLES[1], 1.0 - u, 1.0 - v)
+    };
+    let [base, vertical, horizontal] = triangle.map(|index| vertices[index]);
+    std::array::from_fn(|axis| {
+        base[axis] + u * (horizontal[axis] - base[axis]) + v * (vertical[axis] - base[axis])
+    })
+}
+
+fn draw_quad(
+    frame: &mut Pixmap,
+    pixmap: PixmapRef<'_>,
+    layout: &Layout,
+    packet: &DrawPacket,
+    opacity: f32,
+    blend: BlendMode,
+) -> Result<(), MotionError> {
+    let width = pixmap.width() as f32;
+    let height = pixmap.height() as f32;
+    let [top_left, bottom_left, bottom_right, top_right] = packet.vertices;
+    let parallelogram = (0..2).all(|axis| {
+        f64::from(top_left[axis]) + f64::from(bottom_right[axis])
+            == f64::from(bottom_left[axis]) + f64::from(top_right[axis])
+    });
+    let screen = |[x, y]: [f32; 2]| {
+        [layout.origin_x + x * layout.scale, layout.origin_y + y * layout.scale]
+    };
+    for (index, triangle) in QUAD_TRIANGLES.into_iter().enumerate() {
+        let [base, vertical, horizontal] = triangle.map(|i| packet.vertices[i]);
+        let direction = if index == 0 { 1.0 } else { -1.0 };
+        let dx = |axis: usize| direction * (horizontal[axis] - base[axis]) * layout.scale / width;
+        let dy = |axis: usize| direction * (vertical[axis] - base[axis]) * layout.scale / height;
+        let mut origin = screen(base);
+        if index == 1 {
+            origin[0] -= dx(0) * width + dy(0) * height;
+            origin[1] -= dx(1) * width + dy(1) * height;
+        }
+        let transform = Transform::from_row(dx(0), dx(1), dy(0), dy(1), origin[0], origin[1]);
+        if !transform.is_finite() {
+            return Err(MotionError::invalid("raster transform is not finite"));
+        }
+        if parallelogram {
+            frame.draw_pixmap(
+                0, 0, pixmap,
+                &PixmapPaint { opacity, blend_mode: blend, quality: FilterQuality::Bilinear },
+                transform, None,
+            );
+            break;
+        }
+
+        let [a, b, c] = [base, vertical, horizontal].map(screen);
+        let mut path = PathBuilder::new();
+        path.move_to(a[0], a[1]);
+        path.line_to(b[0], b[1]);
+        path.line_to(c[0], c[1]);
+        path.close();
+        if let Some(path) = path.finish() {
+            // 共通辺の両側を別々に合成するため、被覆率で二重にブレンドしない。
+            let paint = Paint {
+                shader: Pattern::new(pixmap, SpreadMode::Pad, FilterQuality::Bilinear, opacity, transform),
+                blend_mode: blend,
+                anti_alias: false,
+                ..Paint::default()
+            };
+            frame.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    Ok(())
 }
 
 fn visible_bounds(pixmap: &Pixmap) -> (Option<[f32; 4]>, Option<[f32; 4]>) {
@@ -287,4 +328,32 @@ mod tests {
                 .all(|pixel| pixel == [0, 0, 0, 0xff])
         );
     }
+    #[test]
+    fn draws_four_vertices_and_omits_zero_alpha_multiply() {
+        let mut rasterizer = rasterizer();
+        rasterizer.sprite.cuts[0].pixmap.fill(Color::WHITE);
+        rasterizer.frame = Pixmap::new(4, 4).unwrap();
+        let packet = DrawPacket {
+            cut_index: 0,
+            part_index: 0,
+            blend_mode: 0,
+            opacity: 1.0,
+            vertices: [[0.0, 0.0], [0.0, 2.0], [4.0, 4.0], [2.0, 0.0]],
+        };
+        let rendered = rasterizer.render(&[packet.clone()]).unwrap().to_vec();
+        assert_eq!(&rendered[4 * (4 * 2 + 2)..4 * (4 * 2 + 3)], &[255; 4]);
+        let half_alpha = rasterizer.render(&[DrawPacket { opacity: 0.5, ..packet.clone() }]).unwrap();
+        assert!((140..=160).contains(&half_alpha[4 * 4]));
+        assert_eq!(
+            rasterizer.render(&[packet, DrawPacket {
+                cut_index: 0,
+                part_index: 0,
+                blend_mode: 2,
+                opacity: 0.0,
+                vertices: [[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]],
+            }]).unwrap(),
+            rendered,
+        );
+    }
+
 }
