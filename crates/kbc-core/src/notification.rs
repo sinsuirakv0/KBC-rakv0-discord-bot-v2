@@ -1,5 +1,7 @@
 ﻿//! 外部更新を永続化し、Discord Actionの結果まで追跡する通知Runtime。
 
+mod store_shadow;
+
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
@@ -418,7 +420,8 @@ impl NotificationService {
     async fn run_store_monitors(&self) {
         tokio::join!(
             self.run_store_monitor(StorePlatform::Android),
-            self.run_store_monitor(StorePlatform::Ios)
+            self.run_store_monitor(StorePlatform::Ios),
+            store_shadow::run(&self.http, &self.storage, self.shutdown_receiver.clone())
         );
     }
 
