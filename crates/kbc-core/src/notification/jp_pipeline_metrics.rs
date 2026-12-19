@@ -1,5 +1,5 @@
 //! Run-correlated readiness and Actions timestamps. No new HTTP client or queue.
-use super::{Mode, Pipeline, OWNER, NotificationService};
+use super::{Mode, NotificationService, OWNER, Pipeline};
 use chrono::{DateTime, Utc};
 use reqwest::Method;
 use serde::Deserialize;
@@ -24,22 +24,36 @@ struct Receipt {
 }
 
 fn hex(value: &str, size: usize) -> bool {
-    value.len() == size && value.bytes().all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+    value.len() == size
+        && value
+            .bytes()
+            .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
 }
 
 fn valid_build(value: &str) -> bool {
     let parts: Vec<_> = value.split('-').collect();
-    parts.len() == 4 && parts[0] == "jp" && !parts[1].is_empty()
-        && parts[1].bytes().all(|v| v.is_ascii_digit()) && hex(parts[2],16) && hex(parts[3],16)
+    parts.len() == 4
+        && parts[0] == "jp"
+        && !parts[1].is_empty()
+        && parts[1].bytes().all(|v| v.is_ascii_digit())
+        && hex(parts[2], 16)
+        && hex(parts[3], 16)
 }
 
 fn parse_time(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value).ok().map(|t| t.with_timezone(&Utc))
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
 }
 
 pub(super) fn elapsed(origin: DateTime<Utc>, end: DateTime<Utc>) -> String {
     let ms = end.signed_duration_since(origin).num_milliseconds().max(0);
-    format!("{}分{:02}.{:03}秒", ms/60_000, (ms/1000)%60, ms%1000)
+    format!(
+        "{}分{:02}.{:03}秒",
+        ms / 60_000,
+        (ms / 1000) % 60,
+        ms % 1000
+    )
 }
 
 #[derive(Default)]
@@ -51,10 +65,21 @@ pub(super) struct Readiness {
 
 impl Readiness {
     pub(super) fn summary(&self, origin: DateTime<Utc>, mode: Mode) -> String {
-        let value = |time: Option<DateTime<Utc>>| time.map(|v| elapsed(origin,v)).unwrap_or_else(|| "未確認".to_owned());
-        let title = if mode.test() { "現行版再検証（既存配信を新規公開とは扱わない）" } else { "検知から公開アクセス確認まで" };
-        format!("{title}\nアセットエクスプローラー: {}\nキャラ・敵・ステージDB: {}\nKBCS用ZIP: {}\n※公開確認は8秒間隔＋通信時間。ZIPは全フルZIPの先頭取得・サイズ確認（全量DLではない）。",
-            value(self.explorer),value(self.db),value(self.zip))
+        let value = |time: Option<DateTime<Utc>>| {
+            time.map(|v| elapsed(origin, v))
+                .unwrap_or_else(|| "未確認".to_owned())
+        };
+        let title = if mode.test() {
+            "現行版再検証（既存配信を新規公開とは扱わない）"
+        } else {
+            "検知から公開アクセス確認まで"
+        };
+        format!(
+            "{title}\nアセットエクスプローラー: {}\nキャラ・敵・ステージDB: {}\nKBCS用ZIP: {}\n※公開確認は8秒間隔＋通信時間。ZIPは全フルZIPの先頭取得・サイズ確認（全量DLではない）。",
+            value(self.explorer),
+            value(self.db),
+            value(self.zip)
+        )
     }
 }
 
@@ -83,162 +108,366 @@ impl Pipeline<'_> {
     async fn receipt(&self, stage: &str) -> Option<Receipt> {
         let url = format!("{ASSETS}/contents/ready.json?ref=jp-pipeline-{stage}");
         let mut headers = self.headers.clone();
-        headers.retain(|(name, _)|name != "accept");
-        headers.push(("accept".into(),"application/vnd.github.raw+json".into()));
-        headers.push(("cache-control".into(),"no-cache".into()));
-        let body = self.http.request_bytes(Method::GET,&url,&headers,None).await.ok()?;
+        headers.retain(|(name, _)| name != "accept");
+        headers.push(("accept".into(), "application/vnd.github.raw+json".into()));
+        headers.push(("cache-control".into(), "no-cache".into()));
+        let body = self
+            .http
+            .request_bytes(Method::GET, &url, &headers, None)
+            .await
+            .ok()?;
         let receipt: Receipt = serde_json::from_slice(&body).ok()?;
-        (receipt.schema_version == 1 && receipt.stage == stage && receipt.update_id == self.id
-            && receipt.version_name == self.version && receipt.test_rebuild == self.mode.test()
-            && hex(&receipt.revision,40) && valid_build(&receipt.build_id)).then_some(receipt)
+        (receipt.schema_version == 1
+            && receipt.stage == stage
+            && receipt.update_id == self.id
+            && receipt.version_name == self.version
+            && receipt.test_rebuild == self.mode.test()
+            && hex(&receipt.revision, 40)
+            && valid_build(&receipt.build_id))
+        .then_some(receipt)
     }
 
     async fn public_json(&self, url: &str) -> Option<Value> {
         // Do not forward the private GitHub token to public endpoints.
-        let body = self.http.request_bytes(Method::GET,url,&[("cache-control".into(),"no-cache".into())],None).await.ok()?;
-        let value = std::str::from_utf8(&body).ok()?.trim_start_matches('\u{feff}');
+        let body = self
+            .http
+            .request_bytes(
+                Method::GET,
+                url,
+                &[("cache-control".into(), "no-cache".into())],
+                None,
+            )
+            .await
+            .ok()?;
+        let value = std::str::from_utf8(&body)
+            .ok()?
+            .trim_start_matches('\u{feff}');
         serde_json::from_str(value).ok()
     }
 
     async fn explorer_ready(&self, c: &Receipt) -> bool {
-        let Some(catalog) = self.public_json(&format!("{SITE}/api/asset-explorer?op=catalog")).await else {return false};
-        if catalog["current"]["status"] != "verified" || catalog["current"]["sourceRegion"] != "jp"
-            || catalog["current"]["versionName"] != c.version_name || catalog["current"]["buildId"] != c.build_id
-            || catalog["revision"] != c.revision {return false}
-        let Some(dataset) = catalog["current"]["datasetId"].as_str() else {return false};
-        if !c.build_id.starts_with(&format!("{dataset}-")) {return false}
+        let Some(catalog) = self
+            .public_json(&format!("{SITE}/api/asset-explorer?op=catalog"))
+            .await
+        else {
+            return false;
+        };
+        if catalog["current"]["status"] != "verified"
+            || catalog["current"]["sourceRegion"] != "jp"
+            || catalog["current"]["versionName"] != c.version_name
+            || catalog["current"]["buildId"] != c.build_id
+            || catalog["revision"] != c.revision
+        {
+            return false;
+        }
+        let Some(dataset) = catalog["current"]["datasetId"].as_str() else {
+            return false;
+        };
+        if !c.build_id.starts_with(&format!("{dataset}-")) {
+            return false;
+        }
         // Same API and unpinned catalog entry point as the real Explorer, then
         // request the selected generation's list (not just metadata).
-        let url=format!("{SITE}/api/asset-explorer?op=list&dataset=Local&version={dataset}&revision={}&limit=1",c.revision);
-        self.public_json(&url).await.is_some_and(|v| v["version"]==dataset && v["dataset"]=="Local"
-            && v["total"].as_u64().is_some_and(|n|n>0)
-            && v["items"].as_array().is_some_and(|items|!items.is_empty()))
+        let url = format!(
+            "{SITE}/api/asset-explorer?op=list&dataset=Local&version={dataset}&revision={}&limit=1",
+            c.revision
+        );
+        self.public_json(&url).await.is_some_and(|v| {
+            v["version"] == dataset
+                && v["dataset"] == "Local"
+                && v["total"].as_u64().is_some_and(|n| n > 0)
+                && v["items"].as_array().is_some_and(|items| !items.is_empty())
+        })
     }
 
-    async fn db_ready(&self, c: &Receipt, confirmed: &mut BTreeMap<String,String>) -> bool {
-        let Some(marker)=self.public_json(&format!("{SITE}/data/verified/ready.json")).await else{return false};
-        if marker["schemaVersion"] != 1 || marker["gameVersion"] != c.version_name
-            || marker["buildId"] != c.build_id {return false}
-        if !marker["revision"].as_str().is_some_and(|v|hex(v,40)) {return false}
+    async fn db_ready(&self, c: &Receipt, confirmed: &mut BTreeMap<String, String>) -> bool {
+        let Some(marker) = self
+            .public_json(&format!("{SITE}/data/verified/ready.json"))
+            .await
+        else {
+            return false;
+        };
+        if marker["schemaVersion"] != 1
+            || marker["gameVersion"] != c.version_name
+            || marker["buildId"] != c.build_id
+        {
+            return false;
+        }
+        if !marker["revision"].as_str().is_some_and(|v| hex(v, 40)) {
+            return false;
+        }
         // In a new production generation the release revision is the candidate
         // revision. On same-version tests the immutable official release may
         // still reference its original commit.
-        if !self.mode.test() && marker["revision"] != c.revision {return false}
-        for kind in ["units","enemies","stages"] {
-            let Some(path)=marker["assets"][kind][0].as_str() else{return false};
-            let Some(hash)=marker["assets"][kind][1].as_str() else{return false};
-            if !hex(hash,64) || path != format!("/data/verified/{kind}-{}.json",&hash[..20]) {return false}
-            if confirmed.get(kind).is_some_and(|v|v==hash) {continue}
-            if !self.http.verify_public_sha256(&format!("{SITE}{path}"),hash).await {return false}
-            confirmed.insert(kind.to_owned(),hash.to_owned());
+        if !self.mode.test() && marker["revision"] != c.revision {
+            return false;
+        }
+        for kind in ["units", "enemies", "stages"] {
+            let Some(path) = marker["assets"][kind][0].as_str() else {
+                return false;
+            };
+            let Some(hash) = marker["assets"][kind][1].as_str() else {
+                return false;
+            };
+            if !hex(hash, 64) || path != format!("/data/verified/{kind}-{}.json", &hash[..20]) {
+                return false;
+            }
+            if confirmed.get(kind).is_some_and(|v| v == hash) {
+                continue;
+            }
+            if !self
+                .http
+                .verify_public_sha256(&format!("{SITE}{path}"), hash)
+                .await
+            {
+                return false;
+            }
+            confirmed.insert(kind.to_owned(), hash.to_owned());
         }
         true
     }
 
-    async fn zip_ready(&self,c:&Receipt,confirmed:&mut BTreeMap<String,String>) -> bool {
-        let Some(m)=self.public_json(&format!("{RELEASE}/latest/download/manifest.json")).await else{return false};
-        if m["schemaVersion"]!=1 || m["header"]["buildId"]!=c.build_id
-            || m["header"]["versionName"]!=c.version_name || m["header"]["sourceRegion"]!="jp" {return false}
-        let Some(tag)=m["tag"].as_str() else{return false};
-        let parts:Vec<_>=tag.split('-').collect();
-        if parts.len()!=5 || parts[0]!="integrated" || parts[1]!="jp" || !parts[2..].iter().all(|p| !p.is_empty() && p.bytes().all(|b|b.is_ascii_digit())) {return false}
-        let Some(archives)=m["archives"].as_object() else{return false};
-        if archives.len()>20 || !["Data","res","Image","ImageData","Unit","Map","Number","assets","music","Download"].iter().all(|k|archives.contains_key(*k)){return false}
-        for (folder,archive) in archives {
-            if folder.is_empty() || !folder.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){return false}
-            let Some(size)=archive["size"].as_u64().filter(|n|*n>=4 && *n<1_900_000_000) else{return false};
-            let Some(hash)=archive["sha256"].as_str().filter(|v|hex(v,64)) else{return false};
-            let filename=format!("{folder}.zip");
-            let url=format!("{RELEASE}/download/{tag}/{filename}");
-            if archive["file"]!=filename || archive["url"]!=url{return false}
-            if confirmed.get(folder).is_some_and(|v|v==hash){continue}
-            if !self.http.probe_public_zip(&url,size).await{return false}
-            confirmed.insert(folder.clone(),hash.to_owned());
+    async fn zip_ready(&self, c: &Receipt, confirmed: &mut BTreeMap<String, String>) -> bool {
+        let Some(m) = self
+            .public_json(&format!("{RELEASE}/latest/download/manifest.json"))
+            .await
+        else {
+            return false;
+        };
+        if m["schemaVersion"] != 1
+            || m["header"]["buildId"] != c.build_id
+            || m["header"]["versionName"] != c.version_name
+            || m["header"]["sourceRegion"] != "jp"
+        {
+            return false;
+        }
+        let Some(tag) = m["tag"].as_str() else {
+            return false;
+        };
+        let parts: Vec<_> = tag.split('-').collect();
+        if parts.len() != 5
+            || parts[0] != "integrated"
+            || parts[1] != "jp"
+            || !parts[2..]
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+        let Some(archives) = m["archives"].as_object() else {
+            return false;
+        };
+        if archives.len() > 20
+            || ![
+                "Data",
+                "res",
+                "Image",
+                "ImageData",
+                "Unit",
+                "Map",
+                "Number",
+                "assets",
+                "music",
+                "Download",
+            ]
+            .iter()
+            .all(|k| archives.contains_key(*k))
+        {
+            return false;
+        }
+        for (folder, archive) in archives {
+            if folder.is_empty()
+                || !folder
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return false;
+            }
+            let Some(size) = archive["size"]
+                .as_u64()
+                .filter(|n| *n >= 4 && *n < 1_900_000_000)
+            else {
+                return false;
+            };
+            let Some(hash) = archive["sha256"].as_str().filter(|v| hex(v, 64)) else {
+                return false;
+            };
+            let filename = format!("{folder}.zip");
+            let url = format!("{RELEASE}/download/{tag}/{filename}");
+            if archive["file"] != filename || archive["url"] != url {
+                return false;
+            }
+            if confirmed.get(folder).is_some_and(|v| v == hash) {
+                continue;
+            }
+            if !self.http.probe_public_zip(&url, size).await {
+                return false;
+            }
+            confirmed.insert(folder.clone(), hash.to_owned());
         }
         true
     }
 
     // The watch contains completion of all workflows; DB tests must wait for
     // their actual rebuild, rather than immediately accepting the old page.
-    pub(super) async fn probe_readiness(&self, done: watch::Receiver<Option<bool>>, service: &NotificationService, channel: Option<&str>, origin: DateTime<Utc>) -> Readiness {
-        let mut times=Readiness::default();
-        let mut candidate=None;
-        let mut zip_published=false;
-        let mut db_checks=BTreeMap::new();
-        let mut zip_checks=BTreeMap::new();
-        let hard_deadline=Instant::now()+Duration::from_secs(125*60);
-        let mut after_workflows=None;
+    pub(super) async fn probe_readiness(
+        &self,
+        done: watch::Receiver<Option<bool>>,
+        service: &NotificationService,
+        channel: Option<&str>,
+        origin: DateTime<Utc>,
+    ) -> Readiness {
+        let mut times = Readiness::default();
+        let mut candidate = None;
+        let mut zip_published = false;
+        let mut db_checks = BTreeMap::new();
+        let mut zip_checks = BTreeMap::new();
+        let hard_deadline = Instant::now() + Duration::from_secs(125 * 60);
+        let mut after_workflows = None;
         loop {
-            let status=*done.borrow();
-            if status==Some(false) || Instant::now()>=hard_deadline {return times}
-            if status==Some(true) {
-                let deadline=after_workflows.get_or_insert_with(||Instant::now()+Duration::from_secs(10*60));
-                if Instant::now()>=*deadline{return times}
+            let status = *done.borrow();
+            if status == Some(false) || Instant::now() >= hard_deadline {
+                return times;
             }
-            if candidate.is_none(){candidate=self.receipt("candidate").await;}
-            if let Some(c)=&candidate {
+            if status == Some(true) {
+                let deadline = after_workflows
+                    .get_or_insert_with(|| Instant::now() + Duration::from_secs(10 * 60));
+                if Instant::now() >= *deadline {
+                    return times;
+                }
+            }
+            if candidate.is_none() {
+                candidate = self.receipt("candidate").await;
+            }
+            if let Some(c) = &candidate {
                 if !zip_published {
-                    zip_published=self.receipt("zip-published").await.is_some_and(|z|z.build_id==c.build_id&&z.revision==c.revision);
+                    zip_published = self
+                        .receipt("zip-published")
+                        .await
+                        .is_some_and(|z| z.build_id == c.build_id && z.revision == c.revision);
                 }
                 // Record completion individually so a DB download or a slow
                 // ZIP probe cannot inflate the timestamp of an earlier result.
-                let explorer=async {
-                    if times.explorer.is_none() && self.explorer_ready(c).await{Some(Utc::now())}else{None}
+                let explorer = async {
+                    if times.explorer.is_none() && self.explorer_ready(c).await {
+                        Some(Utc::now())
+                    } else {
+                        None
+                    }
                 };
-                let db=async {
-                    if times.db.is_none() && (!self.mode.test()||status==Some(true)) && self.db_ready(c,&mut db_checks).await{Some(Utc::now())}else{None}
+                let db = async {
+                    if times.db.is_none()
+                        && (!self.mode.test() || status == Some(true))
+                        && self.db_ready(c, &mut db_checks).await
+                    {
+                        Some(Utc::now())
+                    } else {
+                        None
+                    }
                 };
-                let zip=async {
-                    if times.zip.is_none() && zip_published && self.zip_ready(c,&mut zip_checks).await{Some(Utc::now())}else{None}
+                let zip = async {
+                    if times.zip.is_none()
+                        && zip_published
+                        && self.zip_ready(c, &mut zip_checks).await
+                    {
+                        Some(Utc::now())
+                    } else {
+                        None
+                    }
                 };
-                let (e,d,z)=tokio::join!(explorer,db,zip);
+                let (e, d, z) = tokio::join!(explorer, db, zip);
                 if let Some(channel) = channel {
-                    for (name,key,time) in [("アセットエクスプローラー","explorer",e),("キャラ・敵・ステージDB","db",d),("KBCS用ZIP","zip",z)] {
-                        if let Some(time)=time {
-                            let label=if self.mode.test(){"再検証成功"}else{"公開アクセス確認"};
-                            service.test_message(channel,&format!("{}-ready-{key}",self.id),&format!("{name} · {label} +{}",elapsed(origin,time))).await;
+                    for (name, key, time) in [
+                        ("アセットエクスプローラー", "explorer", e),
+                        ("キャラ・敵・ステージDB", "db", d),
+                        ("KBCS用ZIP", "zip", z),
+                    ] {
+                        if let Some(time) = time {
+                            let label = if self.mode.test() {
+                                "再検証成功"
+                            } else {
+                                "公開アクセス確認"
+                            };
+                            service
+                                .test_message(
+                                    channel,
+                                    &format!("{}-ready-{key}", self.id),
+                                    &format!("{name} · {label} +{}", elapsed(origin, time)),
+                                )
+                                .await;
                         }
                     }
                 }
-                times.explorer=times.explorer.or(e);
-                times.db=times.db.or(d);
-                times.zip=times.zip.or(z);
-                if times.explorer.is_some() && times.db.is_some() && times.zip.is_some(){return times}
+                times.explorer = times.explorer.or(e);
+                times.db = times.db.or(d);
+                times.zip = times.zip.or(z);
+                if times.explorer.is_some() && times.db.is_some() && times.zip.is_some() {
+                    return times;
+                }
             }
             tokio::time::sleep(Duration::from_secs(8)).await;
         }
     }
 
-    pub(super) async fn timeline(&self, repo: &str, run: u64, origin: DateTime<Utc>) -> Vec<String> {
-        let url=format!("https://api.github.com/repos/{OWNER}/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100");
-        let response=self.http.request_bytes(Method::GET,&url,&self.headers,None).await;
-        let Some(jobs)=response.ok().and_then(|body|serde_json::from_slice::<Jobs>(&body).ok()) else{
-            return vec![format!("{repo} · 工程タイムライン取得失敗")]
+    pub(super) async fn timeline(
+        &self,
+        repo: &str,
+        run: u64,
+        origin: DateTime<Utc>,
+    ) -> Vec<String> {
+        let url = format!(
+            "https://api.github.com/repos/{OWNER}/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100"
+        );
+        let response = self
+            .http
+            .request_bytes(Method::GET, &url, &self.headers, None)
+            .await;
+        let Some(jobs) = response
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Jobs>(&body).ok())
+        else {
+            return vec![format!("{repo} · 工程タイムライン取得失敗")];
         };
-        let mut lines=Vec::new();
-        let summarize=|name:&str,start:Option<&str>,end:Option<&str>| {
-            let start=start.and_then(parse_time);
-            let end=end.and_then(parse_time);
-            match(start,end){
-                (Some(a),Some(b))=>format!("{name}: +{} → +{}（所要 {}）",elapsed(origin,a),elapsed(origin,b),elapsed(a,b)),
-                _=>format!("{name}: 時刻未取得"),
+        let mut lines = Vec::new();
+        let summarize = |name: &str, start: Option<&str>, end: Option<&str>| {
+            let start = start.and_then(parse_time);
+            let end = end.and_then(parse_time);
+            match (start, end) {
+                (Some(a), Some(b)) => format!(
+                    "{name}: +{} → +{}（所要 {}）",
+                    elapsed(origin, a),
+                    elapsed(origin, b),
+                    elapsed(a, b)
+                ),
+                _ => format!("{name}: 時刻未取得"),
             }
         };
         for job in jobs.jobs {
-            lines.push(summarize(&format!("■ {}",job.name),job.started_at.as_deref(),job.completed_at.as_deref()));
+            lines.push(summarize(
+                &format!("■ {}", job.name),
+                job.started_at.as_deref(),
+                job.completed_at.as_deref(),
+            ));
             for step in job.steps {
-                if step.conclusion.as_deref()==Some("skipped"){continue}
-                lines.push(summarize(&step.name,step.started_at.as_deref(),step.completed_at.as_deref()));
+                if step.conclusion.as_deref() == Some("skipped") {
+                    continue;
+                }
+                lines.push(summarize(
+                    &step.name,
+                    step.started_at.as_deref(),
+                    step.completed_at.as_deref(),
+                ));
             }
         }
-        let mut messages=Vec::new();
-        let heading=format!("**{repo} · 工程別（検知からの時刻）**");
-        let mut message=heading.clone();
+        let mut messages = Vec::new();
+        let heading = format!("**{repo} · 工程別（検知からの時刻）**");
+        let mut message = heading.clone();
         for line in lines {
-            if message.encode_utf16().count()+line.encode_utf16().count()+1>1800 {
-                messages.push(std::mem::replace(&mut message,heading.clone()));
+            if message.encode_utf16().count() + line.encode_utf16().count() + 1 > 1800 {
+                messages.push(std::mem::replace(&mut message, heading.clone()));
             }
-            message.push('\n');message.push_str(&line);
+            message.push('\n');
+            message.push_str(&line);
         }
         messages.push(message);
         messages
@@ -250,9 +479,9 @@ mod tests {
     use super::*;
     #[test]
     fn elapsed_uses_detection_origin_and_preserves_seconds() {
-        let a=parse_time("2026-12-19T00:00:00.125Z").unwrap();
-        let b=parse_time("2026-12-19T00:01:03.500Z").unwrap();
-        assert_eq!(elapsed(a,b),"1分03.375秒");
+        let a = parse_time("2026-12-19T00:00:00.125Z").unwrap();
+        let b = parse_time("2026-12-19T00:01:03.500Z").unwrap();
+        assert_eq!(elapsed(a, b), "1分03.375秒");
         assert!(valid_build("jp-160101-0123456789abcdef-fedcba9876543210"));
         assert!(!valid_build("jp-160101-0123456789abcdef-../unsafe"));
     }
