@@ -192,7 +192,8 @@ impl<'a> Pipeline<'a> {
     }
 
     async fn cancel(&self, repo: &str, run_id: u64) {
-        let url = format!("https://api.github.com/repos/{OWNER}/{repo}/actions/runs/{run_id}/cancel");
+        let url =
+            format!("https://api.github.com/repos/{OWNER}/{repo}/actions/runs/{run_id}/cancel");
         // Completed runs may return 409; they are already settled.
         let _ = self
             .http
@@ -387,7 +388,9 @@ impl NotificationService {
             match result {
                 Ok(run_id) => {
                     launched.push((repo, run_id));
-                    links.push(format!("https://github.com/{OWNER}/{repo}/actions/runs/{run_id}"));
+                    links.push(format!(
+                        "https://github.com/{OWNER}/{repo}/actions/runs/{run_id}"
+                    ));
                 }
                 Err(error) => {
                     dispatch_error.get_or_insert(error);
