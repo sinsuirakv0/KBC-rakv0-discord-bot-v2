@@ -86,8 +86,8 @@ Google Playには他社Appの公開Versionを取得する公式APIがないた�
 2. KBCS用ZIPの `publish-integrated.yml`（assets側）：検証済みの同じbuildIdでフル・差分ZIPを生成し、Releaseを公開。
 3. Webの `verified-jp-db.yml`：同じ公開世代を通常の変換器で生成・独立検証し、mainへの公開を試みる。
 
-Botはrun IDを取得して完了を確認してから後続を起動する。コマンド応答や検知通知を待ってStore監視を止めない。旧定期経路は復旧用として残す。ステータスは `o.bc-update detail` でも確認可能で、WebのActions成功とCloudflareの配信完了は別である。Botの再起動を跨ぐ配布runの自動再開は未実装。
+Botは3本すべてに同時にdispatchし、run IDを並行監視する。APKが検証済み候補commitをstage refへ送るとZIPが包装・検証を開始し、ZIP検証完了のreceiptを受けてAPKはmainへpushする。ZIPはmain昇格を確認してReleaseを公開し、Webはそのreceiptを確認して先行準備済みのCLIで処理を再開する。receiptは固定3ブランチのready.jsonで、updateId、版、buildId、revision、テスト区分が一致した場合だけ利用する。関連runの失敗時は残りを停止する。コマンド応答や検知通知を待ってStore監視を止めない。旧定期経路は復旧用として残す。ステータスは `o.bc-update detail` でも確認可能で、WebのActions成功とCloudflareの配信完了は別である。Botの再起動を跨ぐ配布runの自動再開は未実装。
 
-テストは `test_rebuild=true` だけを切り替える。APKの版とdatasetId・buildIdが既存公開版と同じことを確認し、データが同じでもZIPとWebを再生成する。実際の公開を行い、Git差分がない場合は不要なcommitを作らない。ZIPの既存版は元の比較元で再生成し、既存の全ZIPとmanifestのsize・SHA256に完全一致することを検証する。既存Releaseを再利用し、同じversionCodeの新ReleaseやZIPを重複作成しない。解析資料用の準備タグはテストから作らない。
+並行配布では `parallel_pipeline=true` を共通指定し、テストは `test_rebuild=true` だけを切り替える。APKの版とdatasetId・buildIdが既存公開版と同じことを確認し、データが同じでもZIPとWebを再生成する。実際の公開を行い、Git差分がない場合は不要なcommitを作らない。ZIPの既存版は元の比較元で再生成し、既存の全ZIPとmanifestのsize・SHA256に完全一致することを検証する。既存Releaseを再利用し、同じversionCodeの新ReleaseやZIPを重複作成しない。解析資料用の準備タグはテストから作らない。
 
 テスト通知は通常の購読一覧・ロール・検知版の永続状態を使わず、実行トークへ明示的に送信する。テスト実行による通常通知先の変更はない。

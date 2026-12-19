@@ -165,7 +165,7 @@ impl<'a> Pipeline<'a> {
 
     async fn wait(&self, repo: &str, run_id: u64) -> Result<(), String> {
         let url = format!("https://api.github.com/repos/{OWNER}/{repo}/actions/runs/{run_id}");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(70 * 60);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(110 * 60);
         loop {
             if tokio::time::Instant::now() >= deadline {
                 return Err(format!("{repo}: run {run_id} の完了待ちが期限切れ"));
@@ -188,6 +188,25 @@ impl<'a> Pipeline<'a> {
                 };
             }
             tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    }
+
+    async fn cancel(&self, repo: &str, run_id: u64) {
+        let url = format!("https://api.github.com/repos/{OWNER}/{repo}/actions/runs/{run_id}/cancel");
+        // Completed runs may return 409; they are already settled.
+        let _ = self
+            .http
+            .request(Method::POST, &url, &self.headers, None)
+            .await;
+    }
+
+    async fn stop_launched(&self, launched: &[(&str, u64)]) {
+        for &(repo, run) in launched {
+            self.cancel(repo, run).await;
+        }
+        // Retain the coordinator lock until the launched runs have settled.
+        for &(repo, run) in launched {
+            let _ = self.wait(repo, run).await;
         }
     }
 
@@ -227,6 +246,7 @@ fn workflow_inputs(version: &str, id: &str, mode: Mode, workflow: (&str, &str)) 
         "expected_version": version,
         "update_id": id,
         "test_rebuild": mode.test(),
+        "parallel_pipeline": true,
     });
     if workflow == WEB {
         inputs["publish"] = json!(true);
@@ -350,38 +370,53 @@ impl NotificationService {
         test_channel: Option<&str>,
     ) -> Result<(), String> {
         let pipeline = Pipeline::new(&self.http, mode, version, id)?;
+        self.android
+            .pipeline_status(format!("{id} {version} · APK・ZIP・Web 並行起動中"));
+        // Dispatch all three workflows before waiting for any of them. The run-correlated
+        // candidate/ZIP receipts carry the verified revision and build between workflows.
+        let (apk, zip, web) = tokio::join!(
+            pipeline.dispatch(APK, pipeline.inputs(APK)),
+            pipeline.dispatch(ZIP, pipeline.inputs(ZIP)),
+            pipeline.dispatch(WEB, pipeline.inputs(WEB)),
+        );
+        let mut launched = Vec::new();
         let mut links = Vec::new();
-        let mut build_id: Option<String> = None;
-        for workflow in [APK, ZIP, WEB] {
+        let mut dispatch_error = None;
+        for (workflow, result) in [(APK, apk), (ZIP, zip), (WEB, web)] {
             let (repo, _) = workflow;
-            self.android
-                .pipeline_status(format!("{id} {version} · {repo} 起動中"));
-            let mut inputs = pipeline.inputs(workflow);
-            if let Some(build) = &build_id {
-                inputs["expected_build_id"] = json!(build);
+            match result {
+                Ok(run_id) => {
+                    launched.push((repo, run_id));
+                    links.push(format!("https://github.com/{OWNER}/{repo}/actions/runs/{run_id}"));
+                }
+                Err(error) => {
+                    dispatch_error.get_or_insert(error);
+                }
             }
-            let run_id = pipeline.dispatch(workflow, inputs).await?;
-            let link = format!("https://github.com/{OWNER}/{repo}/actions/runs/{run_id}");
-            links.push(link.clone());
-            self.android
-                .pipeline_status(format!("{id} {version} · {repo} 実行中\n{link}"));
-            if let Some(channel) = test_channel {
-                let notice_id = format!("{id}-{repo}");
-                let notice = format!("JP {version} · {repo} 起動\n{link}");
-                let (_, result) = tokio::join!(
-                    self.test_message(channel, &notice_id, &notice),
-                    pipeline.wait(repo, run_id),
-                );
-                result?;
-            } else {
-                pipeline.wait(repo, run_id).await?;
-            }
-            let current = pipeline.current_build().await?;
-            if build_id.as_ref().is_some_and(|build| build != &current) {
-                return Err("公開世代が変更されました。後続を停止".to_owned());
-            }
-            build_id = Some(current);
         }
+        if let Some(error) = dispatch_error {
+            pipeline.stop_launched(&launched).await;
+            return Err(error);
+        }
+        let started = format!(
+            "JP {version} · APK・ZIP・Web 並行起動\n{}",
+            links.join("\n")
+        );
+        self.android.pipeline_status(started.clone());
+        if let Some(channel) = test_channel {
+            self.test_message(channel, &format!("{id}-started"), &started)
+                .await;
+        }
+        let result = tokio::try_join!(
+            pipeline.wait(launched[0].0, launched[0].1),
+            pipeline.wait(launched[1].0, launched[1].1),
+            pipeline.wait(launched[2].0, launched[2].1),
+        );
+        if let Err(error) = result {
+            pipeline.stop_launched(&launched).await;
+            return Err(error);
+        }
+        pipeline.current_build().await?;
         let status = format!(
             "JP {version} · APK・KBCS用ZIP・Web workflow 成功\n{}",
             links.join("\n")
@@ -405,6 +440,7 @@ mod tests {
             let production = workflow_inputs("16.1.1", "example", Mode::Production, workflow);
             let mut test = workflow_inputs("16.1.1", "example", Mode::Test, workflow);
             assert_eq!(test["test_rebuild"], true);
+            assert_eq!(production["parallel_pipeline"], true);
             test["test_rebuild"] = json!(false);
             assert_eq!(test, production);
             assert_eq!(
