@@ -72,7 +72,12 @@ struct Pipeline<'a> {
 }
 
 impl<'a> Pipeline<'a> {
-    fn new(http: &'a HttpService, mode: Mode, version: &'a str, id: &'a str) -> Result<Self, String> {
+    fn new(
+        http: &'a HttpService,
+        mode: Mode,
+        version: &'a str,
+        id: &'a str,
+    ) -> Result<Self, String> {
         let token = std::env::var("BC_UPDATE_ACTIONS_TOKEN")
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -81,7 +86,10 @@ impl<'a> Pipeline<'a> {
             http,
             headers: vec![
                 ("authorization".to_owned(), format!("Bearer {token}")),
-                ("accept".to_owned(), "application/vnd.github+json".to_owned()),
+                (
+                    "accept".to_owned(),
+                    "application/vnd.github+json".to_owned(),
+                ),
                 ("content-type".to_owned(), "application/json".to_owned()),
                 ("x-github-api-version".to_owned(), "2026-03-10".to_owned()),
             ],
@@ -162,7 +170,10 @@ impl<'a> Pipeline<'a> {
             if tokio::time::Instant::now() >= deadline {
                 return Err(format!("{repo}: run {run_id} の完了待ちが期限切れ"));
             }
-            if let Ok(response) = self.http.request(Method::GET, &url, &self.headers, None).await
+            if let Ok(response) = self
+                .http
+                .request(Method::GET, &url, &self.headers, None)
+                .await
                 && response.status.is_success()
                 && let Ok(run) = serde_json::from_slice::<Run>(&response.body)
                 && run.status == "completed"
@@ -288,7 +299,8 @@ impl NotificationService {
                     );
                 }
                 // 現行版再実行のため比較対象も現行版。通常の通知レコードへ保存しない。
-                let event = DetectionEvent::store_update(StorePlatform::Android, &current, &current);
+                let event =
+                    DetectionEvent::store_update(StorePlatform::Android, &current, &current);
                 let message = format_detection(&event, true).map_err(|_| "通知生成に失敗")?;
                 let notice = format!("[TEST・現行版再公開]\n{message}");
                 let (_, result) = tokio::join!(
@@ -342,7 +354,8 @@ impl NotificationService {
         let mut build_id: Option<String> = None;
         for workflow in [APK, ZIP, WEB] {
             let (repo, _) = workflow;
-            self.android.pipeline_status(format!("{id} {version} · {repo} 起動中"));
+            self.android
+                .pipeline_status(format!("{id} {version} · {repo} 起動中"));
             let mut inputs = pipeline.inputs(workflow);
             if let Some(build) = &build_id {
                 inputs["expected_build_id"] = json!(build);
@@ -350,7 +363,8 @@ impl NotificationService {
             let run_id = pipeline.dispatch(workflow, inputs).await?;
             let link = format!("https://github.com/{OWNER}/{repo}/actions/runs/{run_id}");
             links.push(link.clone());
-            self.android.pipeline_status(format!("{id} {version} · {repo} 実行中\n{link}"));
+            self.android
+                .pipeline_status(format!("{id} {version} · {repo} 実行中\n{link}"));
             if let Some(channel) = test_channel {
                 let notice_id = format!("{id}-{repo}");
                 let notice = format!("JP {version} · {repo} 起動\n{link}");
@@ -374,7 +388,8 @@ impl NotificationService {
         );
         self.android.pipeline_status(status.clone());
         if let Some(channel) = test_channel {
-            self.test_message(channel, &format!("{id}-done"), &status).await;
+            self.test_message(channel, &format!("{id}-done"), &status)
+                .await;
         }
         Ok(())
     }

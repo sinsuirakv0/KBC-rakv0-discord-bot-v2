@@ -451,7 +451,11 @@ impl NotificationService {
                     tokio::join!(
                         self.run_android_delivery(delivery),
                         self.run_store_monitor(StorePlatform::Ios),
-                        store_shadow::run(&self.http, &self.storage, self.shutdown_receiver.clone()),
+                        store_shadow::run(
+                            &self.http,
+                            &self.storage,
+                            self.shutdown_receiver.clone()
+                        ),
                     );
                 }
             },

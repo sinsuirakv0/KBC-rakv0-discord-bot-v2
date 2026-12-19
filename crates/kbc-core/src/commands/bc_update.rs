@@ -159,7 +159,9 @@ impl BcUpdateCommand {
             return "このトークへの送信権限を確認できませんでした";
         }
         match self.monitor.test_sender.try_send(channel.to_owned()) {
-            Ok(()) => "JP版の本番再公開テストを受付しました。このトークだけにテスト通知を送ります。",
+            Ok(()) => {
+                "JP版の本番再公開テストを受付しました。このトークだけにテスト通知を送ります。"
+            }
             Err(_) => "別のテストが待機中です",
         }
     }
