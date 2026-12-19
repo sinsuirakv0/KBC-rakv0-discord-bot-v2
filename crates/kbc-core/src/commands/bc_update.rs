@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use chrono::{FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use kbc_protocol::{ActionOutcome, CoreActionData};
 use tokio::sync::{mpsc, watch};
 
@@ -22,8 +22,8 @@ pub(crate) struct BcUpdateMonitor {
     pub(crate) fast: watch::Sender<bool>,
     mode_write: tokio::sync::Mutex<()>,
     observation: Mutex<Observation>,
-    test_sender: mpsc::Sender<String>,
-    pub(crate) test_receiver: tokio::sync::Mutex<mpsc::Receiver<String>>,
+    test_sender: mpsc::Sender<(String, DateTime<Utc>)>,
+    pub(crate) test_receiver: tokio::sync::Mutex<mpsc::Receiver<(String, DateTime<Utc>)>>,
     pipeline_status: Mutex<String>,
 }
 
@@ -158,9 +158,9 @@ impl BcUpdateCommand {
         {
             return "このトークへの送信権限を確認できませんでした";
         }
-        match self.monitor.test_sender.try_send(channel.to_owned()) {
+        match self.monitor.test_sender.try_send((channel.to_owned(), Utc::now())) {
             Ok(()) => {
-                "JP版の本番再公開テストを受付しました。このトークだけにテスト通知を送ります。"
+                "JP版の本番再公開テストを受付しました。このトークだけに公開確認と工程別の所要時間を送ります。"
             }
             Err(_) => "別のテストが待機中です",
         }
@@ -289,3 +289,4 @@ mod tests {
         }
     }
 }
+

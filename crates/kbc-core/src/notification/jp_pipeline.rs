@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use kbc_protocol::{ActionOutcome, CoreActionData};
 use reqwest::Method;
 use serde::Deserialize;
@@ -14,6 +15,9 @@ use super::{
     format_detection, new_attempt_id, notification_nonce, published_jp_version, wait_for_shutdown,
 };
 use crate::services::HttpService;
+
+#[path = "jp_pipeline_metrics.rs"]
+mod metrics;
 
 const OWNER: &str = "sinsuirakv0";
 const APK: (&str, &str) = ("battlecats-apk", "download-battlecats.yml");
@@ -274,7 +278,7 @@ impl NotificationService {
             let task = async {
                 let _lock = self.jp_pipeline_lock.lock().await;
                 let id = format!("prod-{}", update.event.event_id.replace(':', "-"));
-                self.publish_jp(version, &id, Mode::Production, None).await
+                self.publish_jp(version, &id, Mode::Production, None, super::parse_timestamp(&update.event.detected_at).map_err(|_| "検知時刻が無効")?).await
             };
             tokio::select! {
                 _ = wait_for_shutdown(&mut shutdown) => return,
@@ -290,7 +294,7 @@ impl NotificationService {
         let mut shutdown = self.shutdown_receiver.clone();
         let mut receiver = self.android.test_receiver.lock().await;
         loop {
-            let channel = tokio::select! {
+            let (channel, accepted_at) = tokio::select! {
                 _ = wait_for_shutdown(&mut shutdown) => return,
                 channel = receiver.recv() => match channel {
                     Some(channel) => channel,
@@ -323,10 +327,11 @@ impl NotificationService {
                 let event =
                     DetectionEvent::store_update(StorePlatform::Android, &current, &current);
                 let message = format_detection(&event, true).map_err(|_| "通知生成に失敗")?;
-                let notice = format!("[TEST・現行版再公開]\n{message}");
+                let origin = super::parse_timestamp(&event.detected_at).map_err(|_| "検知時刻が無効")?;
+                let notice = format!("[TEST・現行版再公開]\n{message}\n受付から擬似検知まで（待機・Play二重照会）: {}", metrics::elapsed(accepted_at,origin));
                 let (_, result) = tokio::join!(
                     self.test_message(&channel, &id, &notice),
-                    self.publish_jp(&current, &id, Mode::Test, Some(&channel)),
+                    self.publish_jp(&current, &id, Mode::Test, Some(&channel), origin),
                 );
                 result
             };
@@ -369,6 +374,7 @@ impl NotificationService {
         id: &str,
         mode: Mode,
         test_channel: Option<&str>,
+        origin: DateTime<Utc>,
     ) -> Result<(), String> {
         let pipeline = Pipeline::new(&self.http, mode, version, id)?;
         self.android
@@ -402,32 +408,50 @@ impl NotificationService {
             return Err(error);
         }
         let started = format!(
-            "JP {version} · APK・ZIP・Web 並行起動\n{}",
-            links.join("\n")
+            "JP {version} · APK・ZIP・Web 並行起動 (+{})\n{}",
+            metrics::elapsed(origin,Utc::now()), links.join("\n")
         );
         self.android.pipeline_status(started.clone());
         if let Some(channel) = test_channel {
             self.test_message(channel, &format!("{id}-started"), &started)
                 .await;
         }
-        let result = tokio::try_join!(
-            pipeline.wait(launched[0].0, launched[0].1),
-            pipeline.wait(launched[1].0, launched[1].1),
-            pipeline.wait(launched[2].0, launched[2].1),
-        );
+        let (finished, state) = watch::channel(None);
+        let work = async {
+            let result = tokio::try_join!(
+                pipeline.wait(launched[0].0, launched[0].1),
+                pipeline.wait(launched[1].0, launched[1].1),
+                pipeline.wait(launched[2].0, launched[2].1),
+            );
+            finished.send_replace(Some(result.is_ok()));
+            result
+        };
+        let (result, readiness) = tokio::join!(work, pipeline.probe_readiness(state, self, test_channel, origin));
         if let Err(error) = result {
             pipeline.stop_launched(&launched).await;
+            if let Some(channel) = test_channel {
+                self.test_message(channel, &format!("{id}-partial"), &readiness.summary(origin,mode)).await;
+                for (repo, run) in &launched {
+                    for (index, message) in pipeline.timeline(repo,*run,origin).await.into_iter().enumerate() {
+                        self.test_message(channel,&format!("{id}-{repo}-timeline-{index}"),&message).await;
+                    }
+                }
+            }
             return Err(error);
         }
         pipeline.current_build().await?;
         let status = format!(
-            "JP {version} · APK・KBCS用ZIP・Web workflow 成功\n{}",
-            links.join("\n")
+            "JP {version} · APK・KBCS用ZIP・Web workflow 成功\n{}\n{}",
+            readiness.summary(origin, mode), links.join("\n")
         );
         self.android.pipeline_status(status.clone());
         if let Some(channel) = test_channel {
-            self.test_message(channel, &format!("{id}-done"), &status)
-                .await;
+            self.test_message(channel, &format!("{id}-done"), &status).await;
+            for (repo, run) in launched {
+                for (index, message) in pipeline.timeline(repo, run, origin).await.into_iter().enumerate() {
+                    self.test_message(channel, &format!("{id}-{repo}-timeline-{index}"), &message).await;
+                }
+            }
         }
         Ok(())
     }
@@ -453,3 +477,4 @@ mod tests {
         }
     }
 }
+

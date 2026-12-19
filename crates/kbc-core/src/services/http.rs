@@ -168,6 +168,55 @@ impl HttpService {
         })
     }
 
+    // Public deployment probes share the client, semaphore and timeout.
+    // Hash full DB responses without keeping the potentially large JSON in memory.
+    pub(crate) async fn verify_public_sha256(&self, url: &str, expected: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        const MAX: usize = 24 * 1024 * 1024;
+        let Ok(_permit) = self.acquire().await else { return false };
+        let Ok(mut response) = self.client.get(url).header("accept-encoding", "identity").send().await else { return false };
+        if response.status() != StatusCode::OK || response.content_length().is_some_and(|n| n > MAX as u64) {
+            return false;
+        }
+        let mut size = 0usize;
+        let mut hash = Sha256::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    size = size.saturating_add(chunk.len());
+                    if size > MAX { return false; }
+                    hash.update(&chunk);
+                }
+                Ok(None) => break,
+                Err(_) => return false,
+            }
+        }
+        size > 0 && format!("{:x}", hash.finalize()) == expected
+    }
+
+    // Check the real public download path with 4 bytes, never fetch all ZIPs
+    // into the bot just to measure readiness. A non-range response is rejected
+    // unless its full length agrees with the official manifest.
+    pub(crate) async fn probe_public_zip(&self, url: &str, size: u64) -> bool {
+        let Ok(_permit) = self.acquire().await else { return false };
+        let Ok(mut response) = self.client.get(url).header("range", "bytes=0-3")
+            .header("accept-encoding", "identity").send().await else { return false };
+        if response.status() == StatusCode::PARTIAL_CONTENT {
+            let range = format!("bytes 0-3/{size}");
+            if response.headers().get("content-range").and_then(|h| h.to_str().ok()) != Some(range.as_str()) {
+                return false;
+            }
+        } else if response.status() != StatusCode::OK || response.content_length() != Some(size) {
+            return false;
+        }
+        let mut prefix = Vec::with_capacity(4);
+        while prefix.len() < 4 {
+            let Ok(Some(chunk)) = response.chunk().await else { return false };
+            prefix.extend_from_slice(&chunk[..chunk.len().min(4-prefix.len())]);
+        }
+        prefix.as_slice() == b"PK\x03\x04" || prefix.as_slice() == b"PK\x05\x06"
+    }
+
     pub(crate) async fn head_exists(&self, url: &str) -> Result<bool, HttpServiceError> {
         if let Some((reference, path)) = split_url(url) {
             let dataset = self
@@ -455,3 +504,4 @@ mod platform_live {
         println!("Discord verified assets: {base}");
     }
 }
+
