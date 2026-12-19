@@ -644,4 +644,3 @@ mod tests {
         assert!(!parsed.join(" ").contains("ignored-secret"));
     }
 }
-

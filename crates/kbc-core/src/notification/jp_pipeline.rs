@@ -453,7 +453,10 @@ impl NotificationService {
                 zip: zip.is_ok(),
                 web: web.is_ok(),
             }));
-            let errors: Vec<_> = [apk, zip, web].into_iter().filter_map(Result::err).collect();
+            let errors: Vec<_> = [apk, zip, web]
+                .into_iter()
+                .filter_map(Result::err)
+                .collect();
             if errors.is_empty() {
                 Ok(())
             } else {
@@ -537,4 +540,3 @@ mod tests {
         }
     }
 }
-
