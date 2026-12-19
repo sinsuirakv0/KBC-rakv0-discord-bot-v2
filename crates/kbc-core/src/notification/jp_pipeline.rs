@@ -431,13 +431,34 @@ impl NotificationService {
         }
         let (finished, state) = watch::channel(None);
         let work = async {
-            let result = tokio::try_join!(
-                pipeline.wait(launched[0].0, launched[0].1),
+            // ZIPとWebは独立した公開先。片方の失敗で他方を中止しない。
+            // ただし原本の取得・検証が失敗した場合は依存する2件を止める。
+            let wait_apk = async {
+                let result = pipeline.wait(launched[0].0, launched[0].1).await;
+                if result.is_err() {
+                    tokio::join!(
+                        pipeline.cancel(launched[1].0, launched[1].1),
+                        pipeline.cancel(launched[2].0, launched[2].1),
+                    );
+                }
+                result
+            };
+            let (apk, zip, web) = tokio::join!(
+                wait_apk,
                 pipeline.wait(launched[1].0, launched[1].1),
                 pipeline.wait(launched[2].0, launched[2].1),
             );
-            finished.send_replace(Some(result.is_ok()));
-            result
+            finished.send_replace(Some(metrics::WorkflowOutcome {
+                apk: apk.is_ok(),
+                zip: zip.is_ok(),
+                web: web.is_ok(),
+            }));
+            let errors: Vec<_> = [apk, zip, web].into_iter().filter_map(Result::err).collect();
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join(" / "))
+            }
         };
         let (result, readiness) = tokio::join!(
             work,
@@ -516,3 +537,4 @@ mod tests {
         }
     }
 }
+

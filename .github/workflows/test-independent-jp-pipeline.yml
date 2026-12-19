@@ -1,0 +1,19 @@
+name: Validate independent JP workflow coordination
+on:
+  push:
+    branches: [integration/jp-independent-publication]
+    paths: ['crates/kbc-core/src/notification/jp_pipeline*.rs','.github/workflows/test-independent-jp-pipeline.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace
+      - run: cargo test --workspace

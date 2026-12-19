@@ -56,6 +56,13 @@ pub(super) fn elapsed(origin: DateTime<Utc>, end: DateTime<Utc>) -> String {
     )
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct WorkflowOutcome {
+    pub(super) apk: bool,
+    pub(super) zip: bool,
+    pub(super) web: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Readiness {
     pub(super) explorer: Option<DateTime<Utc>>,
@@ -322,7 +329,7 @@ impl Pipeline<'_> {
     // their actual rebuild, rather than immediately accepting the old page.
     pub(super) async fn probe_readiness(
         &self,
-        done: watch::Receiver<Option<bool>>,
+        done: watch::Receiver<Option<WorkflowOutcome>>,
         service: &NotificationService,
         channel: Option<&str>,
         origin: DateTime<Utc>,
@@ -336,10 +343,10 @@ impl Pipeline<'_> {
         let mut after_workflows = None;
         loop {
             let status = *done.borrow();
-            if status == Some(false) || Instant::now() >= hard_deadline {
+            if status.is_some_and(|outcome| !outcome.apk) || Instant::now() >= hard_deadline {
                 return times;
             }
-            if status == Some(true) {
+            if status.is_some() {
                 let deadline = after_workflows
                     .get_or_insert_with(|| Instant::now() + Duration::from_secs(10 * 60));
                 if Instant::now() >= *deadline {
@@ -350,7 +357,7 @@ impl Pipeline<'_> {
                 candidate = self.receipt("candidate").await;
             }
             if let Some(c) = &candidate {
-                if !zip_published {
+                if !zip_published && status.is_none_or(|outcome| outcome.zip) {
                     zip_published = self
                         .receipt("zip-published")
                         .await
@@ -366,7 +373,10 @@ impl Pipeline<'_> {
                     }
                 };
                 let db = async {
-                    if times.db.is_none() && self.db_ready(c, &mut db_checks).await {
+                    if times.db.is_none()
+                        && status.is_none_or(|outcome| outcome.web)
+                        && self.db_ready(c, &mut db_checks).await
+                    {
                         Some(Utc::now())
                     } else {
                         None
@@ -374,6 +384,7 @@ impl Pipeline<'_> {
                 };
                 let zip = async {
                     if times.zip.is_none()
+                        && status.is_none_or(|outcome| outcome.zip)
                         && zip_published
                         && self.zip_ready(c, &mut zip_checks).await
                     {
@@ -408,7 +419,10 @@ impl Pipeline<'_> {
                 times.explorer = times.explorer.or(e);
                 times.db = times.db.or(d);
                 times.zip = times.zip.or(z);
-                if times.explorer.is_some() && times.db.is_some() && times.zip.is_some() {
+                if times.explorer.is_some()
+                    && (times.db.is_some() || status.is_some_and(|outcome| !outcome.web))
+                    && (times.zip.is_some() || status.is_some_and(|outcome| !outcome.zip))
+                {
                     return times;
                 }
             }
@@ -630,3 +644,4 @@ mod tests {
         assert!(!parsed.join(" ").contains("ignored-secret"));
     }
 }
+
