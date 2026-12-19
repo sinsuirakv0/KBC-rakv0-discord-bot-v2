@@ -18,9 +18,21 @@ o.push update ios role:<ロールID> del
 
 すべて固定Bot管理者またはBotメンテナーだけが実行できる。Roleは先に`o.maint pushsetting <ロールID> add`で通知用Roleへ登録する。
 
+### JP版の監視操作
+
+| コマンド | 動作 |
+| --- | --- |
+| `o.bc-update` / `o.bc-update status` | 監視間隔、最後に確認できたGoogle Playの版を表示する。 |
+| `o.bc-update detail` | 最終照会時刻と、失敗時は直近の状態も表示する。 |
+| `o.bc-update fast` | 即時照会に切り替え、以後は5秒間隔。新版が確定した時点で30秒に戻る。 |
+| `o.bc-update normal` | 30秒間隔に戻す。 |
+| `o.bc-update set` / `o.bc-update unset` | 実行したチャンネルまたはスレッドをJP版の検知通知先に登録、または解除する。登録はサーバーごとに1件。 |
+
+`fast`、`normal`、`set`、`unset` はBot管理者とBotメンテナーだけが実行できる。通知先はDiscord AdapterでBotの送信可否を確認し、既存のデータ保管先に保存する。同じトークに `o.push update android` の登録もある場合は既存の通知とロール設定を使う。
+
 ## 監視設計
 
-Rust Coreの`NotificationService`がAndroidとiOSの監視Loopを1本ずつ所有する。対象PlatformのSubscriptionが存在する場合だけ、両Loopが互いを待たず5秒間隔で照会する。失敗時は15秒、60秒、300秒へ有限にbackoffし、成功後は5秒へ戻す。停止SignalはSleep、Action Queue待ち、Action結果待ちのすべてを中断する。
+Rust Coreの`NotificationService`がAndroidとiOSの監視を1本ずつ所有する。JP版はDiscordの受信キューやコマンドのHTTP枠を経由せず、専用の1照会枠で動く。確認済みイベントは別の配送処理へ渡し、Discordの送達や保存を待つ間もストア照会を続ける。通知先の有無にかかわらず通常は30秒間隔。iOSは通知登録があるときに5秒間隔で照会する。失敗時は15秒、60秒、300秒を上限側へ適用し、成功後は現在のモードの間隔に戻る。
 
 - Android: Google Play公開Pageから起動時に`ds:5`のRPC情報を取得し、以後は小さい`batchexecute`応答から公開`versionName`を読む。RPCまたはschemaが変わった場合は公開Pageを再取得して1回だけ再試行する。
 - iOS: Apple公式iTunes Search APIの日本向けLookupから`version`を読む。各照会へcache-busterを付ける。5秒間隔はAppleの案内する概ね20回/分以内の12回/分である。
@@ -29,9 +41,9 @@ Rust Coreの`NotificationService`がAndroidとiOSの監視Loopを1本ずつ所�
 
 ## 永続化と配送
 
-最初の観測値は通知せず、private Data Repositoryの`state/store-versions.json`へ基準値として保存する。AndroidとiOSのVersionは別Fieldである。通知Event IDもPlatformとVersionから別々に作る。
+Androidはprivate Data Repositoryの`state/store-versions.json`で最後に通知した版と高速モードを復元する。保存済みのAndroid版がない場合は、assetsの検証済みJP公開版を比較基準にする。iOSは最初の観測値を基準として保存する。通知Event IDはPlatformとVersionから作る。
 
-更新時は既存Notification Runtimeを利用し、Event Record、送信前の`attempting`、Discord Action結果、`sent`を保存する。通知が成功してからだけ基準Versionを進めるため、送信失敗時は次回照会で同じ冪等Eventを再処理できる。`attempting`の結果が不明な場合は既存仕様どおり自動再投稿せず、調停を要求する。
+更新時は既存Notification Runtimeを利用し、Event Record、送信前の`attempting`、Discord Action結果、`sent`を保存する。Androidのメモリ上の観測版は確認成立時に進め、永続の通知版は配送成功後に進める。一時的な送信失敗は配送タスクが再試行する。`attempting`の結果が不明な場合は既存仕様どおり調停を要求する。このコマンドの稼働範囲は公開版の監視とDiscord通知。
 
 通知本文は次の形式とする。Androidでは2行目の`ios`を`android`へ、`App Store`とURLを`Google Play`とGoogle Play URLへ置き換える。KBC差分URLの`version`と`compare`は各Versionを`15.7.0 → 150700`の形式へ変換する。
 

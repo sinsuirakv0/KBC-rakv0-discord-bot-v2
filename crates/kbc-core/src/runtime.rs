@@ -1,4 +1,4 @@
-﻿use std::error::Error;
+use std::error::Error;
 use std::fmt::{Debug, Display, Formatter};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use crate::action_bus::ActionBus;
 use crate::command_runtime::{CommandActionBatch, CommandRuntime};
+use crate::commands::bc_update::BcUpdateCommand;
 use crate::commands::botstatus::BotStatusService;
 use crate::commands::settings::SettingsInteractionService;
 use crate::content::ContentCatalog;
@@ -153,6 +154,21 @@ impl AppRuntime {
             Arc::clone(&storage),
             Arc::clone(&tasks),
         ));
+        let store_http = Arc::new(
+            HttpService::new(HttpServiceConfig {
+                max_concurrency: 1,
+                request_timeout: config.http_request_timeout.min(Duration::from_secs(4)),
+                max_response_bytes: config.http_max_response_bytes,
+            })
+            .map_err(|error| RuntimeError::Http(error.to_string()))?,
+        );
+        let notifications = Arc::new(NotificationService::new(
+            Arc::clone(&storage),
+            Arc::clone(&http),
+            store_http,
+            action_sender.clone(),
+            shutdown_receiver.clone(),
+        ));
         let command_runtime = CommandRuntime::new(
             &content,
             Arc::clone(&http),
@@ -162,14 +178,13 @@ impl AppRuntime {
             Arc::clone(&role_settings),
             Arc::clone(&bot_status),
             config.ffmpeg_path.clone(),
+            BcUpdateCommand::new(
+                notifications.android_monitor(),
+                Arc::clone(&storage),
+                Arc::clone(&tasks),
+            ),
         )
         .map_err(|error| RuntimeError::CommandRegistration(error.to_string()))?;
-        let notifications = Arc::new(NotificationService::new(
-            Arc::clone(&storage),
-            Arc::clone(&http),
-            action_sender.clone(),
-            shutdown_receiver.clone(),
-        ));
         let role_panel = RolePanelService::new(Arc::clone(&storage));
         let settings = SettingsInteractionService::new(
             storage,

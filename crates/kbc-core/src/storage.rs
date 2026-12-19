@@ -1,4 +1,4 @@
-﻿//! private GitHub Repositoryを正本とする通知設定Storage。
+//! private GitHub Repositoryを正本とする通知設定Storage。
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Display, Formatter};
@@ -118,6 +118,8 @@ struct GuildSettings {
     notification_role_panel: Option<NotificationRolePanel>,
     #[serde(default)]
     skd_related_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bc_update_channel_id: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -133,6 +135,8 @@ struct StoreVersionState {
     schema_version: u8,
     google_play: Option<String>,
     app_store: Option<String>,
+    #[serde(default)]
+    google_play_fast: bool,
 }
 
 impl Default for StoreVersionState {
@@ -141,6 +145,7 @@ impl Default for StoreVersionState {
             schema_version: 1,
             google_play: None,
             app_store: None,
+            google_play_fast: false,
         }
     }
 }
@@ -396,6 +401,76 @@ impl StorageService {
         if !valid_version(version) {
             return Err(StorageError::new("invalid-store-version"));
         }
+        self.update_store_versions(|versions| {
+            if let Some(current) = versions.version(platform)
+                && crate::store_update::compare_versions(version, current)
+                    != Some(std::cmp::Ordering::Greater)
+            {
+                return false;
+            }
+            versions.set_version(platform, version.to_owned());
+            true
+        })
+        .await
+    }
+
+    pub(crate) async fn android_fast(&self) -> Result<bool, StorageError> {
+        let mut state = self.state.lock().await;
+        self.ensure_initialized(&mut state).await?;
+        Ok(state.store_versions.google_play_fast)
+    }
+
+    pub(crate) async fn set_android_fast(&self, fast: bool) -> Result<(), StorageError> {
+        self.update_store_versions(|versions| {
+            if versions.google_play_fast == fast {
+                return false;
+            }
+            versions.google_play_fast = fast;
+            true
+        })
+        .await
+    }
+
+    pub(crate) async fn bc_update_subscriptions(&self) -> Result<Vec<Subscription>, StorageError> {
+        let mut state = self.state.lock().await;
+        self.ensure_initialized(&mut state).await?;
+        Ok(state
+            .settings
+            .values()
+            .filter_map(|settings| {
+                Some(Subscription {
+                    guild_id: settings.guild_id.clone(),
+                    channel_id: settings.bc_update_channel_id.clone()?,
+                    category: NotificationCategory::UpdateAndroid,
+                    role_ids: Vec::new(),
+                })
+            })
+            .collect())
+    }
+
+    pub(crate) async fn set_bc_update_channel(
+        &self,
+        guild_id: &str,
+        channel: Option<&str>,
+    ) -> Result<(), StorageError> {
+        if channel.is_some_and(|value| !valid_snowflake(value)) {
+            return Err(StorageError::new("invalid-channel-id"));
+        }
+        self.update_guild_settings(guild_id, |settings| {
+            if settings.bc_update_channel_id.as_deref() == channel {
+                return Ok(false);
+            }
+            settings.bc_update_channel_id = channel.map(str::to_owned);
+            Ok(true)
+        })
+        .await
+        .map(|_| ())
+    }
+
+    async fn update_store_versions(
+        &self,
+        change: impl Fn(&mut StoreVersionState) -> bool,
+    ) -> Result<(), StorageError> {
         let mut state = self.state.lock().await;
         self.ensure_initialized(&mut state).await?;
         for attempt in 0..WRITE_ATTEMPTS {
@@ -404,11 +479,10 @@ impl StorageService {
                 Some(file) => parse_store_versions(&file.content)?,
                 None => StoreVersionState::default(),
             };
-            if versions.version(platform) == Some(version) {
+            if !change(&mut versions) {
                 state.store_versions = versions;
                 return Ok(());
             }
-            versions.set_version(platform, version.to_owned());
             validate_store_versions(&versions)?;
             let content = serde_json::to_string(&versions)
                 .map_err(|error| StorageError::detail("json-encode", error))?;
@@ -1198,6 +1272,7 @@ fn new_guild_settings(guild_id: &str) -> GuildSettings {
         notification_roles: Vec::new(),
         notification_role_panel: None,
         skd_related_urls: Vec::new(),
+        bc_update_channel_id: None,
     }
 }
 
@@ -1303,6 +1378,10 @@ fn validate_maintainers(settings: &MaintainerSettings) -> Result<(), StorageErro
 fn validate_settings(settings: &GuildSettings) -> Result<(), StorageError> {
     if settings.schema_version != 1
         || !valid_snowflake(&settings.guild_id)
+        || settings
+            .bc_update_channel_id
+            .as_deref()
+            .is_some_and(|id| !valid_snowflake(id))
         || settings
             .health_maintainer_role_id
             .as_ref()

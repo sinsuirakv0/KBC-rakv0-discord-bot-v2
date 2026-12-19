@@ -154,6 +154,7 @@ export class DiscordAdapter {
     this.dispatchEvent(createDiscordReadyEvent());
     this.callbacks.onReady(this.client.user?.tag ?? "unknown");
     this.startEventUpdates();
+    void this.prepareNotifications();
   };
 
   private startEventUpdates(): void {
@@ -170,7 +171,6 @@ export class DiscordAdapter {
     });
     this.notificationServer.on("error", (error: unknown) => this.fail(error));
     this.notificationServer.listen(config.port, config.host);
-    if (this.config.eventUpdate) void this.prepareNotifications();
   }
 
   private async prepareNotifications(): Promise<void> {

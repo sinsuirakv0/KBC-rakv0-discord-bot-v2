@@ -1,4 +1,4 @@
-﻿//! にゃんこ大戦争のストア公開バージョンを取得する。
+//! にゃんこ大戦争のストア公開バージョンを取得する。
 
 use std::cmp::Ordering;
 use std::fmt::{Display, Formatter};
@@ -308,6 +308,35 @@ pub(crate) fn compare_versions(left: &str, right: &str) -> Option<Ordering> {
 
 pub(crate) fn valid_version(value: &str) -> bool {
     parse_version(value).is_some()
+}
+
+// 保存済みの観測版がない時だけ、検証済みの公開版を比較基準にする。
+pub(crate) async fn published_jp_version(http: &HttpService) -> Result<String, &'static str> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CurrentVersion {
+        schema_version: u8,
+        status: String,
+        source_region: String,
+        version_name: String,
+    }
+
+    let bytes = http.request_bytes(
+        reqwest::Method::GET,
+        "https://raw.githubusercontent.com/sinsuirakv0/KBC-rakv0-assets/main/metadata/jp/current.json",
+        &[],
+        None,
+    ).await.map_err(|_| "assetsの公開版を取得できませんでした")?;
+    let current: CurrentVersion =
+        serde_json::from_slice(&bytes).map_err(|_| "assetsの公開版情報が無効です")?;
+    if current.schema_version != 1
+        || current.status != "verified"
+        || current.source_region != "jp"
+        || !valid_version(&current.version_name)
+    {
+        return Err("検証済みの日本版データを確認できませんでした");
+    }
+    Ok(current.version_name)
 }
 
 pub(crate) fn asset_version_code(value: &str) -> Option<String> {

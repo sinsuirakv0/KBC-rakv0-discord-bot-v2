@@ -10,6 +10,7 @@ use kbc_protocol::{
 };
 
 use crate::command::{CommandContext, CommandOutput, CommandRegistrationError, CommandRegistry};
+use crate::commands::bc_update::BcUpdateCommand;
 use crate::commands::botstatus::BotStatusService;
 use crate::commands::{MissingCommandContent, built_in_commands};
 use crate::content::ContentCatalog;
@@ -35,6 +36,7 @@ impl CommandRuntime {
         role_settings: Arc<NotificationRoleSettingsService>,
         bot_status: Arc<BotStatusService>,
         ffmpeg_path: Option<PathBuf>,
+        bc_update: BcUpdateCommand,
     ) -> Result<Self, CommandRuntimeInitializationError> {
         Ok(Self {
             registry: CommandRegistry::new(built_in_commands(
@@ -46,6 +48,7 @@ impl CommandRuntime {
                 role_settings,
                 bot_status,
                 ffmpeg_path,
+                bc_update,
             )?)?,
         })
     }

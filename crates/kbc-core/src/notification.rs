@@ -1,4 +1,4 @@
-﻿//! 外部更新を永続化し、Discord Actionの結果まで追跡する通知Runtime。
+//! 外部更新を永続化し、Discord Actionの結果まで追跡する通知Runtime。
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
@@ -18,18 +18,21 @@ use tokio::sync::{Mutex, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
+use crate::commands::bc_update::BcUpdateMonitor;
 use crate::commands::skd::data_source::{ScheduleType, SkdDataSource};
 use crate::commands::skd::with_related_sites;
 use crate::services::HttpService;
 use crate::storage::{NotificationCategory, StorageError, StorageService, Subscription};
 use crate::store_update::{
-    StorePlatform, StoreVersionSource, asset_version_code, compare_versions, valid_version,
+    StorePlatform, StoreVersionSource, asset_version_code, compare_versions, published_jp_version,
+    valid_version,
 };
 
 const MAX_CONCURRENT_REQUESTS: usize = 4;
 const MAX_DETAIL_MESSAGES: usize = 128;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 const STORE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const ANDROID_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const STORE_ERROR_BACKOFF: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(60),
@@ -74,6 +77,12 @@ struct ScheduleSource {
 struct StoreUpdate {
     previous_version: String,
     version: String,
+}
+
+#[derive(Clone)]
+struct AndroidDelivery {
+    event: DetectionEvent,
+    reset_fast: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -318,6 +327,8 @@ impl EventRecord {
 pub(crate) struct NotificationService {
     storage: Arc<StorageService>,
     http: Arc<HttpService>,
+    store_http: Arc<HttpService>,
+    android: Arc<BcUpdateMonitor>,
     skd: SkdDataSource,
     action_sender: mpsc::Sender<CoreAction>,
     waiters: Mutex<HashMap<ActionId, oneshot::Sender<ActionOutcome>>>,
@@ -332,12 +343,15 @@ impl NotificationService {
     pub(crate) fn new(
         storage: Arc<StorageService>,
         http: Arc<HttpService>,
+        store_http: Arc<HttpService>,
         action_sender: mpsc::Sender<CoreAction>,
         shutdown_receiver: watch::Receiver<bool>,
     ) -> Self {
         Self {
             storage,
             http: Arc::clone(&http),
+            store_http,
+            android: Arc::new(BcUpdateMonitor::default()),
             skd: SkdDataSource::new(http),
             action_sender,
             waiters: Mutex::new(HashMap::new()),
@@ -350,18 +364,23 @@ impl NotificationService {
     }
 
     pub(crate) async fn prepare(self: &Arc<Self>) -> Result<(), NotificationError> {
-        self.storage
-            .initialize()
-            .await
-            .map_err(|error| NotificationError::detail("unavailable", error))?;
-        let mut monitor = self.store_monitor.lock().await;
-        if monitor.is_none() {
-            let service = Arc::clone(self);
-            *monitor = Some(tokio::spawn(async move {
-                service.run_store_monitors().await;
-            }));
+        {
+            let mut monitor = self.store_monitor.lock().await;
+            if monitor.is_none() {
+                let service = Arc::clone(self);
+                *monitor = Some(tokio::spawn(async move {
+                    service.run_store_monitors().await;
+                }));
+            }
+        }
+        if self.storage.is_configured() {
+            self.storage.initialize().await.map_err(storage_failure)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn android_monitor(&self) -> Arc<BcUpdateMonitor> {
+        Arc::clone(&self.android)
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), NotificationError> {
@@ -416,10 +435,163 @@ impl NotificationService {
     }
 
     async fn run_store_monitors(&self) {
-        tokio::join!(
-            self.run_store_monitor(StorePlatform::Android),
-            self.run_store_monitor(StorePlatform::Ios)
-        );
+        let (confirmed, delivery) = watch::channel(None);
+        tokio::join!(self.run_android_monitor(confirmed), async {
+            if self.storage.is_configured() {
+                tokio::join!(
+                    self.run_android_delivery(delivery),
+                    self.run_store_monitor(StorePlatform::Ios),
+                );
+            }
+        },);
+    }
+
+    async fn run_android_monitor(&self, confirmed: watch::Sender<Option<AndroidDelivery>>) {
+        let mut source =
+            StoreVersionSource::new(StorePlatform::Android, Arc::clone(&self.store_http));
+        let mut known = None;
+        if self.storage.is_configured() {
+            if let Err(error) = self.android.restore_mode(&self.storage).await {
+                eprintln!("JP監視モードの復元に失敗: {}", error.code());
+            }
+            known = self
+                .storage
+                .store_version(StorePlatform::Android)
+                .await
+                .ok()
+                .flatten();
+        }
+        let mut change = self.android.fast.subscribe();
+        let mut shutdown = self.shutdown_receiver.clone();
+        let mut delay = Duration::ZERO;
+        let mut failures = 0_usize;
+        loop {
+            tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown) => return,
+                _ = change.changed() => {},
+                _ = sleep(delay) => {},
+            }
+            let started = Instant::now();
+            let result = tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown) => return,
+                result = self.observe_android(&mut source, &mut known) => result,
+            };
+            let mut backoff = Duration::ZERO;
+            match result {
+                Ok((version, previous)) => {
+                    failures = 0;
+                    self.android.observe(Ok(&version));
+                    if let Some(previous) = previous {
+                        let reset_fast = self.android.fast.send_if_modified(std::mem::take);
+                        change.borrow_and_update();
+                        confirmed.send_replace(Some(AndroidDelivery {
+                            event: DetectionEvent::store_update(
+                                StorePlatform::Android,
+                                &previous,
+                                &version,
+                            ),
+                            reset_fast,
+                        }));
+                    }
+                }
+                Err(message) => {
+                    self.android.observe(Err(message));
+                    backoff = STORE_ERROR_BACKOFF[failures.min(STORE_ERROR_BACKOFF.len() - 1)];
+                    failures = failures.saturating_add(1);
+                }
+            }
+            let interval = if *change.borrow() {
+                STORE_POLL_INTERVAL
+            } else {
+                ANDROID_POLL_INTERVAL
+            };
+            delay = if backoff.is_zero() {
+                interval.checked_sub(started.elapsed()).unwrap_or(interval)
+            } else {
+                backoff.max(interval)
+            };
+        }
+    }
+
+    async fn observe_android(
+        &self,
+        source: &mut StoreVersionSource,
+        known: &mut Option<String>,
+    ) -> Result<(String, Option<String>), &'static str> {
+        if known.is_none() {
+            *known = Some(published_jp_version(&self.store_http).await?);
+        }
+        let version = source
+            .fetch()
+            .await
+            .map_err(|_| "Google Playの版の取得に失敗しました")?;
+        match known
+            .as_deref()
+            .and_then(|previous| compare_versions(&version, previous))
+        {
+            Some(CmpOrdering::Equal) => return Ok((version, None)),
+            Some(CmpOrdering::Greater) => {}
+            _ => return Err("Google Playの版が確認済みの版より古いため再照会します"),
+        }
+        let confirmation = source
+            .fetch()
+            .await
+            .map_err(|_| "Google Playの再照会に失敗しました")?;
+        if confirmation != version {
+            return Err("Google Playの再照会で同じ版を確認できませんでした");
+        }
+        let previous = known.replace(version.clone());
+        Ok((version, previous))
+    }
+
+    async fn run_android_delivery(&self, mut delivery: watch::Receiver<Option<AndroidDelivery>>) {
+        let mut shutdown = self.shutdown_receiver.clone();
+        loop {
+            tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown) => return,
+                changed = delivery.changed() => if changed.is_err() { return; },
+            }
+            loop {
+                let Some(AndroidDelivery { event, reset_fast }) =
+                    delivery.borrow_and_update().clone()
+                else {
+                    break;
+                };
+                let version = event
+                    .store_update
+                    .as_ref()
+                    .expect("Android update")
+                    .version
+                    .clone();
+                let operation = async {
+                    let saved = if reset_fast {
+                        self.android.save_normal(&self.storage).await
+                    } else {
+                        Ok(())
+                    };
+                    let _delivery = self.delivery_lock.lock().await;
+                    self.deliver(event).await?;
+                    self.storage
+                        .set_store_version(StorePlatform::Android, &version)
+                        .await
+                        .map_err(storage_failure)?;
+                    saved.map_err(storage_failure)
+                };
+                let result = tokio::select! {
+                    _ = wait_for_shutdown(&mut shutdown) => return,
+                    result = operation => result,
+                };
+                match result {
+                    Ok(()) => break,
+                    Err(error) => eprintln!("JP版の更新通知に失敗: {error}"),
+                }
+                tokio::select! {
+                    _ = wait_for_shutdown(&mut shutdown) => return,
+                    _ = sleep(ANDROID_POLL_INTERVAL) => {},
+                    changed = delivery.changed() => if changed.is_err() { return; },
+                }
+            }
+        }
     }
 
     async fn run_store_monitor(&self, platform: StorePlatform) {
@@ -527,11 +699,26 @@ impl NotificationService {
         let category = event.category.label();
         let phase = event.phase.label();
         let storage_started_at = Instant::now();
-        let subscriptions = self
+        let mut subscriptions = self
             .storage
             .subscriptions()
             .await
             .map_err(storage_failure)?;
+        if event.category == NotificationCategory::UpdateAndroid {
+            for subscription in self
+                .storage
+                .bc_update_subscriptions()
+                .await
+                .map_err(storage_failure)?
+            {
+                if !subscriptions.iter().any(|existing| {
+                    existing.channel_id == subscription.channel_id
+                        && existing.category == subscription.category
+                }) {
+                    subscriptions.push(subscription);
+                }
+            }
+        }
         let record = self
             .storage
             .update_notification(&event_id, |current| {
