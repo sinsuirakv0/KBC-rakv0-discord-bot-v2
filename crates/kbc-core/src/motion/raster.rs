@@ -1,4 +1,4 @@
-﻿//! Spriteを一度decodeし、再利用PixmapへFrameを直接合成する。
+//! Spriteを一度decodeし、再利用PixmapへFrameを直接合成する。
 
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, IntRect, Paint, PathBuilder, Pattern, Pixmap,
@@ -118,11 +118,22 @@ impl Rasterizer {
                     Transform::identity(),
                     None,
                 );
-                draw_quad(&mut self.frame, layer.as_ref(), &self.layout, packet, 1.0, BlendMode::Multiply)?;
+                draw_quad(
+                    &mut self.frame,
+                    layer.as_ref(),
+                    &self.layout,
+                    packet,
+                    1.0,
+                    BlendMode::Multiply,
+                )?;
             } else {
                 draw_quad(
-                    &mut self.frame, cut.pixmap.as_ref(), &self.layout,
-                    packet, opacity, blend_mode(packet.blend_mode),
+                    &mut self.frame,
+                    cut.pixmap.as_ref(),
+                    &self.layout,
+                    packet,
+                    opacity,
+                    blend_mode(packet.blend_mode),
                 )?;
             }
         }
@@ -169,7 +180,10 @@ fn draw_quad(
             == f64::from(bottom_left[axis]) + f64::from(top_right[axis])
     });
     let screen = |[x, y]: [f32; 2]| {
-        [layout.origin_x + x * layout.scale, layout.origin_y + y * layout.scale]
+        [
+            layout.origin_x + x * layout.scale,
+            layout.origin_y + y * layout.scale,
+        ]
     };
     for (index, triangle) in QUAD_TRIANGLES.into_iter().enumerate() {
         let [base, vertical, horizontal] = triangle.map(|i| packet.vertices[i]);
@@ -187,9 +201,16 @@ fn draw_quad(
         }
         if parallelogram {
             frame.draw_pixmap(
-                0, 0, pixmap,
-                &PixmapPaint { opacity, blend_mode: blend, quality: FilterQuality::Bilinear },
-                transform, None,
+                0,
+                0,
+                pixmap,
+                &PixmapPaint {
+                    opacity,
+                    blend_mode: blend,
+                    quality: FilterQuality::Bilinear,
+                },
+                transform,
+                None,
             );
             break;
         }
@@ -203,12 +224,24 @@ fn draw_quad(
         if let Some(path) = path.finish() {
             // 共通辺の両側を別々に合成するため、被覆率で二重にブレンドしない。
             let paint = Paint {
-                shader: Pattern::new(pixmap, SpreadMode::Pad, FilterQuality::Bilinear, opacity, transform),
+                shader: Pattern::new(
+                    pixmap,
+                    SpreadMode::Pad,
+                    FilterQuality::Bilinear,
+                    opacity,
+                    transform,
+                ),
                 blend_mode: blend,
                 anti_alias: false,
                 ..Paint::default()
             };
-            frame.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            frame.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
     Ok(())
@@ -344,18 +377,27 @@ mod tests {
         };
         let rendered = rasterizer.render(&[packet.clone()]).unwrap().to_vec();
         assert_eq!(&rendered[4 * (4 * 2 + 2)..4 * (4 * 2 + 3)], &[255; 4]);
-        let half_alpha = rasterizer.render(&[DrawPacket { opacity: 0.5, ..packet.clone() }]).unwrap();
+        let half_alpha = rasterizer
+            .render(&[DrawPacket {
+                opacity: 0.5,
+                ..packet.clone()
+            }])
+            .unwrap();
         assert!((140..=160).contains(&half_alpha[4 * 4]));
         assert_eq!(
-            rasterizer.render(&[packet, DrawPacket {
-                cut_index: 0,
-                part_index: 0,
-                blend_mode: 2,
-                opacity: 0.0,
-                vertices: [[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]],
-            }]).unwrap(),
+            rasterizer
+                .render(&[
+                    packet,
+                    DrawPacket {
+                        cut_index: 0,
+                        part_index: 0,
+                        blend_mode: 2,
+                        opacity: 0.0,
+                        vertices: [[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]],
+                    }
+                ])
+                .unwrap(),
             rendered,
         );
     }
-
 }

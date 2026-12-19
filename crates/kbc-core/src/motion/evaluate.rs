@@ -61,8 +61,15 @@ pub(super) fn evaluate(
     }
     let cut_count = project.cuts.len() as i32;
     let invalid = |cut: i32| cut < 0 || cut >= cut_count;
-    let retains_geometry = project.model.parts.iter().any(|p| p.id >= 0 && invalid(p.image_index as i32))
-        || animation.tracks.iter().filter(|track| track.property == 2)
+    let retains_geometry = project
+        .model
+        .parts
+        .iter()
+        .any(|p| p.id >= 0 && invalid(p.image_index as i32))
+        || animation
+            .tracks
+            .iter()
+            .filter(|track| track.property == 2)
             .any(|track| track.keys.iter().any(|key| invalid(key.value as i32)));
     let first = if retains_geometry { 0 } else { frame };
     let mut parts: Vec<PartState> = Vec::new();
@@ -188,7 +195,9 @@ fn evaluate_track(track: &Track, frame: i64) -> Result<Option<f64>, MotionError>
         } else {
             1.0 - (1.0 - progress.powf(f64::from(power))).sqrt()
         };
-        return Ok(Some(f64::from(f64::from(delta).mul_add(eased, f64::from(start)) as i32)));
+        return Ok(Some(f64::from(
+            f64::from(delta).mul_add(eased, f64::from(start)) as i32,
+        )));
     }
     Ok(Some(0.0))
 }
@@ -213,15 +222,18 @@ fn lagrange(keys: &[KeyFrame], index: usize, frame: i64) -> Result<f64, MotionEr
                 continue;
             }
             let denominator = keys[current].frame - keys[other].frame;
-            value = if denominator == 0 { 0 } else {
-                value.wrapping_mul(frame - keys[other].frame).wrapping_div(denominator)
+            value = if denominator == 0 {
+                0
+            } else {
+                value
+                    .wrapping_mul(frame - keys[other].frame)
+                    .wrapping_div(denominator)
             };
         }
         sum = sum.wrapping_add(value);
     }
     Ok(f64::from((sum / 4096) as i32))
 }
-
 
 fn apply_property(
     parts: &mut [PartState],
@@ -318,9 +330,24 @@ fn calculate_part_transform(
     let opacity_unit = project.model.opacity_unit as f64;
     let part = &mut parts[index];
     if let Some(parent) = &parent {
-        part.native_scale_x = inherit(base.scale_x, part.scale_factor_x, parent.native_scale_x, scale_unit);
-        part.native_scale_y = inherit(base.scale_y, part.scale_factor_y, parent.native_scale_y, scale_unit);
-        part.native_opacity = inherit(base.opacity, part.opacity_factor, parent.native_opacity, opacity_unit);
+        part.native_scale_x = inherit(
+            base.scale_x,
+            part.scale_factor_x,
+            parent.native_scale_x,
+            scale_unit,
+        );
+        part.native_scale_y = inherit(
+            base.scale_y,
+            part.scale_factor_y,
+            parent.native_scale_y,
+            scale_unit,
+        );
+        part.native_opacity = inherit(
+            base.opacity,
+            part.opacity_factor,
+            parent.native_opacity,
+            opacity_unit,
+        );
         part.native_flip_x = (part.flip_x < 0) != parent.native_flip_x;
         part.native_flip_y = (part.flip_y < 0) != parent.native_flip_y;
     } else {
@@ -354,23 +381,44 @@ fn calculate_part_transform(
             f64::from((part.y as i32).wrapping_sub(base.y as i32)),
         )
     };
-    let mut angle = f64::from((part.angle as f32 * 360.0) / project.model.angle_unit as f32) * PI / 180.0;
+    let mut angle =
+        f64::from((part.angle as f32 * 360.0) / project.model.angle_unit as f32) * PI / 180.0;
     if part.native_flip_x != part.native_flip_y {
         angle = -angle;
     }
     part.matrix = Some(rotate(matrix, angle));
     let matrix = part.matrix.unwrap();
     if part.id == -1 {
-        part.vertices = Some(part.vertices.unwrap_or([[0.0; 2]; 4]).map(|[x, y]| point(matrix, x, y)));
+        part.vertices = Some(
+            part.vertices
+                .unwrap_or([[0.0; 2]; 4])
+                .map(|[x, y]| point(matrix, x, y)),
+        );
         return Ok(());
     }
     let Some(cut) = cut else {
         return Ok(());
     };
-    let left = scale(f64::from((part.native_scale_x as i32).wrapping_neg()), part.pivot_x, scale_unit);
-    let top = scale(f64::from((part.native_scale_y as i32).wrapping_neg()), part.pivot_y, scale_unit);
-    let right = f64::from((left as i32).wrapping_add(scale(part.native_scale_x, cut.width as f64, scale_unit) as i32));
-    let bottom = f64::from((top as i32).wrapping_add(scale(part.native_scale_y, cut.height as f64, scale_unit) as i32));
+    let left = scale(
+        f64::from((part.native_scale_x as i32).wrapping_neg()),
+        part.pivot_x,
+        scale_unit,
+    );
+    let top = scale(
+        f64::from((part.native_scale_y as i32).wrapping_neg()),
+        part.pivot_y,
+        scale_unit,
+    );
+    let right = f64::from((left as i32).wrapping_add(scale(
+        part.native_scale_x,
+        cut.width as f64,
+        scale_unit,
+    ) as i32));
+    let bottom = f64::from((top as i32).wrapping_add(scale(
+        part.native_scale_y,
+        cut.height as f64,
+        scale_unit,
+    ) as i32));
     part.vertices = Some([
         point(matrix, left, top),
         point(matrix, left, bottom),
@@ -389,11 +437,18 @@ fn translation(x: f64, y: f64) -> [f64; 6] {
 }
 
 fn signed_word_div(numerator: i32, denominator: i32) -> i32 {
-    if denominator == 0 { 0 } else { numerator.wrapping_div(denominator) }
+    if denominator == 0 {
+        0
+    } else {
+        numerator.wrapping_div(denominator)
+    }
 }
 
 fn scale(a: f64, b: f64, unit: f64) -> f64 {
-    f64::from(signed_word_div((a as i32).wrapping_mul(b as i32), unit as i32))
+    f64::from(signed_word_div(
+        (a as i32).wrapping_mul(b as i32),
+        unit as i32,
+    ))
 }
 
 fn inherit(base: i64, factor: f64, parent: f64, unit: f64) -> f64 {
@@ -422,7 +477,10 @@ fn rotate(mut matrix: [f64; 6], angle: f64) -> [f64; 6] {
 }
 
 fn point(matrix: [f64; 6], x: f64, y: f64) -> [f64; 2] {
-    [f64::from(translate_row(&matrix, x, y) as i32), f64::from(translate_row(&matrix[3..], x, y) as i32)]
+    [
+        f64::from(translate_row(&matrix, x, y) as i32),
+        f64::from(translate_row(&matrix[3..], x, y) as i32),
+    ]
 }
 
 fn model_anchor(parts: &[PartState], model: &Model) -> Result<[f64; 2], MotionError> {
@@ -436,10 +494,16 @@ fn model_anchor(parts: &[PartState], model: &Model) -> Result<[f64; 2], MotionEr
     let Some(matrix) = target.matrix else {
         return Ok([0.0, 0.0]);
     };
-    let local_x = scale(f64::from((anchor[2] as i32).wrapping_sub(target.pivot_x as i32)),
-        target.native_scale_x, model.scale_unit as f64);
-    let local_y = scale(f64::from((anchor[3] as i32).wrapping_sub(target.pivot_y as i32)),
-        target.native_scale_y, model.scale_unit as f64);
+    let local_x = scale(
+        f64::from((anchor[2] as i32).wrapping_sub(target.pivot_x as i32)),
+        target.native_scale_x,
+        model.scale_unit as f64,
+    );
+    let local_y = scale(
+        f64::from((anchor[3] as i32).wrapping_sub(target.pivot_y as i32)),
+        target.native_scale_y,
+        model.scale_unit as f64,
+    );
     Ok(point(matrix, local_x, local_y))
 }
 
@@ -457,7 +521,11 @@ fn packets(project: &MotionProject, parts: &[PartState]) -> Result<Vec<DrawPacke
         let Some(vertices) = part.vertices else {
             continue;
         };
-        let opacity = scale(part.native_opacity, 255.0, project.model.opacity_unit as f64);
+        let opacity = scale(
+            part.native_opacity,
+            255.0,
+            project.model.opacity_unit as f64,
+        );
         if opacity == 0.0 {
             continue;
         }
@@ -519,12 +587,20 @@ fn original_attack_key_boundaries() {
     let project = MotionProject::parse(&assets).unwrap();
     let animation = &project.animations[&MotionKind::Attack];
     for frame in 81..=106 {
-        assert_eq!(integer_pose(&project.model, animation, frame).unwrap()[66].parent, 76);
+        assert_eq!(
+            integer_pose(&project.model, animation, frame).unwrap()[66].parent,
+            76
+        );
     }
     // JP 16.0.4のARM64実命令で得たキーフレーム境界と積和の値。
     for (frame, index, expected) in [
-        (13, 83, -30.0), (16, 112, 3.0),
-        (67, 5, 2.0), (67, 39, 0.0), (67, 68, -34.0), (67, 71, 0.0), (97, 81, -3.0),
+        (13, 83, -30.0),
+        (16, 112, 3.0),
+        (67, 5, 2.0),
+        (67, 39, 0.0),
+        (67, 68, -34.0),
+        (67, 71, 0.0),
+        (97, 81, -3.0),
     ] {
         let track = &animation.tracks[index];
         assert_eq!(evaluate_track(track, frame).unwrap(), Some(expected));
@@ -538,7 +614,13 @@ fn original_attack_key_boundaries() {
         for packet in packets {
             let values = [packet.part_index as i32]
                 .into_iter()
-                .chain(packet.vertices.into_iter().flatten().map(|value| value as i32))
+                .chain(
+                    packet
+                        .vertices
+                        .into_iter()
+                        .flatten()
+                        .map(|value| value as i32),
+                )
                 .chain([(packet.opacity * 255.0).round() as i32]);
             for value in values {
                 hash = (hash ^ u64::from(value as u32)).wrapping_mul(0x0100_0000_01b3);

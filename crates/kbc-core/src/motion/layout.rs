@@ -1,4 +1,4 @@
-﻿//! 全Frameの可視範囲を集約し、有限な偶数Sizeの出力Layoutを決定する。
+//! 全Frameの可視範囲を集約し、有限な偶数Sizeの出力Layoutを決定する。
 
 use std::collections::{HashMap, HashSet};
 
@@ -196,7 +196,12 @@ fn packet_bounds(sprite: &SpriteSheet, packet: &DrawPacket) -> Result<Option<Bou
     let mut bounds = Bounds::empty();
     let mut include = |u, v| {
         let [x, y] = quad_point(&packet.vertices, u, v);
-        bounds.include(Bounds { left: x, top: y, right: x, bottom: y });
+        bounds.include(Bounds {
+            left: x,
+            top: y,
+            right: x,
+            bottom: y,
+        });
     };
     for u in [left, right] {
         include(u, top);

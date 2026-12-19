@@ -199,7 +199,9 @@ fn parse_model(text: &str) -> Result<Model, MotionError> {
     for index in 0..count {
         let values = columns(lines.get(cursor), 13, "mamodel part")?;
         if values.iter().any(|value| i32::try_from(*value).is_err()) {
-            return Err(MotionError::invalid("mamodel part exceeds the integer range"));
+            return Err(MotionError::invalid(
+                "mamodel part exceeds the integer range",
+            ));
         }
         cursor += 1;
         parts.push(ModelPart {
@@ -226,8 +228,13 @@ fn parse_model(text: &str) -> Result<Model, MotionError> {
     } else {
         (100, 360, 255)
     };
-    if [scale_unit, angle_unit, opacity_unit].into_iter().any(|unit| unit == 0 || i32::try_from(unit).is_err()) {
-        return Err(MotionError::invalid("mamodel unit is outside the nonzero integer range"));
+    if [scale_unit, angle_unit, opacity_unit]
+        .into_iter()
+        .any(|unit| unit == 0 || i32::try_from(unit).is_err())
+    {
+        return Err(MotionError::invalid(
+            "mamodel unit is outside the nonzero integer range",
+        ));
     }
     let mut anchor = None;
     if version >= 3 {
@@ -242,7 +249,9 @@ fn parse_model(text: &str) -> Result<Model, MotionError> {
         for index in 0..config_count {
             let values = columns(lines.get(cursor + index), 6, "mamodel config")?;
             if values.iter().any(|value| i32::try_from(*value).is_err()) {
-                return Err(MotionError::invalid("mamodel config exceeds the integer range"));
+                return Err(MotionError::invalid(
+                    "mamodel config exceeds the integer range",
+                ));
             }
             if index == 0 {
                 anchor = Some([values[0], values[1], values[2], values[3]]);
@@ -312,7 +321,11 @@ fn parse_animation(text: &str) -> Result<Animation, MotionError> {
         }
         let mut keys = Vec::with_capacity(key_count);
         for _ in 0..key_count {
-            let key = columns(lines.get(cursor), if version < 1 { 3 } else { 4 }, "maanim key")?;
+            let key = columns(
+                lines.get(cursor),
+                if version < 1 { 3 } else { 4 },
+                "maanim key",
+            )?;
             if key.iter().any(|value| i32::try_from(*value).is_err()) {
                 return Err(MotionError::invalid("maanim key exceeds the integer range"));
             }
@@ -327,8 +340,10 @@ fn parse_animation(text: &str) -> Result<Animation, MotionError> {
                 easing_power: key.get(3).copied().unwrap_or(0),
             });
         }
-        let loop_value = i64::from(i32::try_from(values[2])
-            .map_err(|_| MotionError::invalid("maanim loop exceeds the integer range"))?);
+        let loop_value = i64::from(
+            i32::try_from(values[2])
+                .map_err(|_| MotionError::invalid("maanim loop exceeds the integer range"))?,
+        );
         tracks.push(Track {
             part_index: usize::try_from(values[0])
                 .map_err(|_| MotionError::invalid("maanim part index is negative"))?,
@@ -339,20 +354,36 @@ fn parse_animation(text: &str) -> Result<Animation, MotionError> {
             keys,
         });
     }
-    let last_key_frame = tracks.iter().map(|track| track.last_frame).max().unwrap_or(0).max(0);
+    let last_key_frame = tracks
+        .iter()
+        .map(|track| track.last_frame)
+        .max()
+        .unwrap_or(0)
+        .max(0);
     let mut longest_finite_track = 0_i32;
-    for track in tracks.iter().filter(|track| track.loop_value != -1 && !track.keys.is_empty()) {
+    for track in tracks
+        .iter()
+        .filter(|track| track.loop_value != -1 && !track.keys.is_empty())
+    {
         let first = track.first_frame as i32;
         let last = track.last_frame as i32;
-        let end = last.wrapping_add(last.wrapping_sub(first).wrapping_mul((track.loop_value as i32).wrapping_sub(1)));
+        let end = last.wrapping_add(
+            last.wrapping_sub(first)
+                .wrapping_mul((track.loop_value as i32).wrapping_sub(1)),
+        );
         if end >= longest_finite_track {
             longest_finite_track = end.wrapping_add(1);
         }
     }
     let longest_finite_track = i64::from(longest_finite_track);
-    let total_frames = (!tracks.iter().any(|track| track.loop_value == -1))
-        .then_some(longest_finite_track);
-    Ok(Animation { tracks, last_key_frame, total_frames, longest_finite_track })
+    let total_frames =
+        (!tracks.iter().any(|track| track.loop_value == -1)).then_some(longest_finite_track);
+    Ok(Animation {
+        tracks,
+        last_key_frame,
+        total_frames,
+        longest_finite_track,
+    })
 }
 
 fn validate_references(
