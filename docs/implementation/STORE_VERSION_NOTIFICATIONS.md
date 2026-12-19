@@ -88,6 +88,6 @@ Google Playには他社Appの公開Versionを取得する公式APIがないた�
 
 Botはrun IDを取得して完了を確認してから後続を起動する。コマンド応答や検知通知を待ってStore監視を止めない。旧定期経路は復旧用として残す。ステータスは `o.bc-update detail` でも確認可能で、WebのActions成功とCloudflareの配信完了は別である。Botの再起動を跨ぐ配布runの自動再開は未実装。
 
-テストは `test_rebuild=true` だけを切り替える。APKの版とdatasetIdが既存公開版と同じことを確認し、データが同じでもZIPとWebを再生成する。実際の公開を行い、Git差分がない場合は不要なcommitを作らない。ZIPの既存版は同じversionCodeの新Releaseへ昇格する。解析資料用の準備タグはテストから作らない。
+テストは `test_rebuild=true` だけを切り替える。APKの版とdatasetId・buildIdが既存公開版と同じことを確認し、データが同じでもZIPとWebを再生成する。実際の公開を行い、Git差分がない場合は不要なcommitを作らない。ZIPの既存版は元の比較元で再生成し、既存の全ZIPとmanifestのsize・SHA256に完全一致することを検証する。既存Releaseを再利用し、同じversionCodeの新ReleaseやZIPを重複作成しない。解析資料用の準備タグはテストから作らない。
 
 テスト通知は通常の購読一覧・ロール・検知版の永続状態を使わず、実行トークへ明示的に送信する。テスト実行による通常通知先の変更はない。
