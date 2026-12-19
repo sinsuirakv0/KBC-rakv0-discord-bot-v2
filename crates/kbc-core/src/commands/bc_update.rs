@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{FixedOffset, Utc};
 use kbc_protocol::{ActionOutcome, CoreActionData};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::command::{Command, CommandContext, CommandFuture, CommandMetadata, CommandOutput};
 use crate::permissions::has_maintainer_access;
@@ -22,14 +22,21 @@ pub(crate) struct BcUpdateMonitor {
     pub(crate) fast: watch::Sender<bool>,
     mode_write: tokio::sync::Mutex<()>,
     observation: Mutex<Observation>,
+    test_sender: mpsc::Sender<String>,
+    pub(crate) test_receiver: tokio::sync::Mutex<mpsc::Receiver<String>>,
+    pipeline_status: Mutex<String>,
 }
 
 impl Default for BcUpdateMonitor {
     fn default() -> Self {
+        let (test_sender, test_receiver) = mpsc::channel(1);
         Self {
             fast: watch::channel(false).0,
             mode_write: tokio::sync::Mutex::new(()),
             observation: Mutex::new(Observation::default()),
+            test_sender,
+            test_receiver: tokio::sync::Mutex::new(test_receiver),
+            pipeline_status: Mutex::new("配布待機中".to_owned()),
         }
     }
 }
@@ -66,6 +73,10 @@ impl BcUpdateMonitor {
         }
     }
 
+    pub(crate) fn pipeline_status(&self, status: String) {
+        *self.pipeline_status.lock().expect("JP pipeline status") = status;
+    }
+
     fn status(&self, detail: bool) -> String {
         let interval = if *self.fast.borrow() { 5 } else { 30 };
         let state = self.observation.lock().expect("JP monitor observation");
@@ -74,6 +85,8 @@ impl BcUpdateMonitor {
         if detail {
             let checked_at = state.checked_at.as_deref().unwrap_or("初回照会待ち");
             message.push_str(&format!("\n最終照会 {checked_at}"));
+            let pipeline = self.pipeline_status.lock().expect("JP pipeline status");
+            message.push_str(&format!("\n{pipeline}"));
         }
         if let Some(error) = state.error {
             message.push_str(&format!("\n{error}"));
@@ -120,6 +133,37 @@ impl BcUpdateCommand {
         }
     }
 
+    async fn test(&self, context: &CommandContext) -> &'static str {
+        if std::env::var("BC_UPDATE_ACTIONS_TOKEN")
+            .ok()
+            .is_none_or(|token| token.trim().is_empty())
+        {
+            return "BC_UPDATE_ACTIONS_TOKEN が設定されていません";
+        }
+        let Some(guild) = context.guild_id() else {
+            return "サーバー内で実行してください";
+        };
+        let channel = context.channel_id();
+        let result = self
+            .tasks
+            .request_adapter(
+                context.request_id(),
+                CoreActionData::ResolveSendableChannel {
+                    guild_id: guild.to_owned(),
+                    channel_id: channel.to_owned(),
+                },
+            )
+            .await;
+        if !matches!(result, Ok(ActionOutcome::ChannelResolved { channel_id: id, .. }) if id == channel)
+        {
+            return "このトークへの送信権限を確認できませんでした";
+        }
+        match self.monitor.test_sender.try_send(channel.to_owned()) {
+            Ok(()) => "JP版の本番再公開テストを受付しました。このトークだけにテスト通知を送ります。",
+            Err(_) => "別のテストが待機中です",
+        }
+    }
+
     async fn set_channel(&self, context: &CommandContext, enable: bool) -> &'static str {
         let Some(guild) = context.guild_id() else {
             return "サーバー内で実行してください";
@@ -161,7 +205,7 @@ impl Command for BcUpdateCommand {
                 [argument] => match argument.to_ascii_lowercase().as_str() {
                     "status" => self.monitor.status(false),
                     "detail" => self.monitor.status(true),
-                    action @ ("fast" | "normal" | "set" | "unset") => {
+                    action @ ("fast" | "normal" | "set" | "unset" | "test") => {
                         if !matches!(
                             has_maintainer_access(&self.storage, &context).await,
                             Ok(true)
@@ -169,6 +213,8 @@ impl Command for BcUpdateCommand {
                             "この操作にはBot管理者・Botメンテナー権限が必要です".to_owned()
                         } else if matches!(action, "fast" | "normal") {
                             self.mode(action == "fast").await.to_owned()
+                        } else if action == "test" {
+                            self.test(&context).await.to_owned()
                         } else {
                             self.set_channel(&context, action == "set").await.to_owned()
                         }
@@ -186,7 +232,7 @@ impl Command for BcUpdateCommand {
 }
 
 fn usage() -> &'static str {
-    "o.bc-update <status|detail|fast|normal|set|unset>"
+    "o.bc-update <status|detail|fast|normal|set|unset|test>"
 }
 
 #[cfg(test)]

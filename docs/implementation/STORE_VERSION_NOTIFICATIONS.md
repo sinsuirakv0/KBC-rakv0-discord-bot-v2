@@ -26,9 +26,10 @@ o.push update ios role:<ロールID> del
 | `o.bc-update detail` | 最終照会時刻と、失敗時は直近の状態も表示する。 |
 | `o.bc-update fast` | 即時照会に切り替え、以後は5秒間隔。新版が確定した時点で30秒に戻る。 |
 | `o.bc-update normal` | 30秒間隔に戻す。 |
+| `o.bc-update test` | Google Playと公開JP版が同一の場合、現行版の取得・公開を実際に再実行する。検知・進捗は実行トークだけ。 |
 | `o.bc-update set` / `o.bc-update unset` | 実行したチャンネルまたはスレッドをJP版の検知通知先に登録、または解除する。登録はサーバーごとに1件。 |
 
-`fast`、`normal`、`set`、`unset` はBot管理者とBotメンテナーだけが実行できる。通知先はDiscord AdapterでBotの送信可否を確認し、既存のデータ保管先に保存する。同じトークに `o.push update android` の登録もある場合は既存の通知とロール設定を使う。
+`fast`、`normal`、`set`、`unset`、`test` はBot管理者とBotメンテナーだけが実行できる。通知先はDiscord AdapterでBotの送信可否を確認し、既存のデータ保管先に保存する。同じトークに `o.push update android` の登録もある場合は既存の通知とロール設定を使う。
 
 ## 監視設計
 
@@ -43,7 +44,7 @@ Rust Coreの`NotificationService`がAndroidとiOSの監視を1本ずつ所有す
 
 Androidはprivate Data Repositoryの`state/store-versions.json`で最後に通知した版と高速モードを復元する。保存済みのAndroid版がない場合は、assetsの検証済みJP公開版を比較基準にする。iOSは最初の観測値を基準として保存する。通知Event IDはPlatformとVersionから作る。
 
-更新時は既存Notification Runtimeを利用し、Event Record、送信前の`attempting`、Discord Action結果、`sent`を保存する。Androidのメモリ上の観測版は確認成立時に進め、永続の通知版は配送成功後に進める。一時的な送信失敗は配送タスクが再試行する。`attempting`の結果が不明な場合は既存仕様どおり調停を要求する。このコマンドの稼働範囲は公開版の監視とDiscord通知。
+更新時は既存Notification Runtimeを利用し、Event Record、送信前の`attempting`、Discord Action結果、`sent`を保存する。Androidのメモリ上の観測版は確認成立時に進め、永続の通知版は配送成功後に進める。一時的な送信失敗は配送タスクが再試行する。`attempting`の結果が不明な場合は既存仕様どおり調停を要求する。この監視とは独立した配布Workerで、確認済みイベントから共通のJP配布経路を開始する。
 
 通知本文は次の形式とする。Androidでは2行目の`ios`を`android`へ、`App Store`とURLを`Google Play`とGoogle Play URLへ置き換える。KBC差分URLの`version`と`compare`は各Versionを`15.7.0 → 150700`の形式へ変換する。
 
@@ -73,3 +74,20 @@ Google Playには他社Appの公開Versionを取得する公式APIがないた�
 
 この照合はログ出力専用です。Android の検知通知とモード切替は `o.bc-update` の監視が担当します。
 ログ照合を停止するには `BC_UPDATE_SHADOW=off` を指定して再起動します。
+
+
+## JP配布と現行版の再公開テスト
+
+`BC_UPDATE_ACTIONS_TOKEN` に `battlecats-apk`、`KBC-rakv0-assets`、`kbc-web` の Actions read/write 権限を持つトークンを実行環境で設定する。既存の通知保存用Tokenとは分離する。未設定なら配布だけが失敗し、通常の更新検知通知は継続する。
+
+本番・テストともにRustの `notification/jp_pipeline.rs` の固定3本を利用する。
+
+1. APKの `download-battlecats.yml`：対象版を確認、取得、検証、assetsへ公開。
+2. KBCS用ZIPの `publish-integrated.yml`（assets側）：検証済みの同じbuildIdでフル・差分ZIPを生成し、Releaseを公開。
+3. Webの `verified-jp-db.yml`：同じ公開世代を通常の変換器で生成・独立検証し、mainへの公開を試みる。
+
+Botはrun IDを取得して完了を確認してから後続を起動する。コマンド応答や検知通知を待ってStore監視を止めない。旧定期経路は復旧用として残す。ステータスは `o.bc-update detail` でも確認可能で、WebのActions成功とCloudflareの配信完了は別である。Botの再起動を跨ぐ配布runの自動再開は未実装。
+
+テストは `test_rebuild=true` だけを切り替える。APKの版とdatasetIdが既存公開版と同じことを確認し、データが同じでもZIPとWebを再生成する。実際の公開を行い、Git差分がない場合は不要なcommitを作らない。ZIPの既存版は同じversionCodeの新Releaseへ昇格する。解析資料用の準備タグはテストから作らない。
+
+テスト通知は通常の購読一覧・ロール・検知版の永続状態を使わず、実行トークへ明示的に送信する。テスト実行による通常通知先の変更はない。

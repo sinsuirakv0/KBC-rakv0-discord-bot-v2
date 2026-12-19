@@ -1,5 +1,6 @@
 //! 外部更新を永続化し、Discord Actionの結果まで追跡する通知Runtime。
 
+mod jp_pipeline;
 mod store_shadow;
 
 use std::cmp::Ordering as CmpOrdering;
@@ -336,6 +337,7 @@ pub(crate) struct NotificationService {
     waiters: Mutex<HashMap<ActionId, oneshot::Sender<ActionOutcome>>>,
     request_permits: Arc<Semaphore>,
     delivery_lock: Mutex<()>,
+    jp_pipeline_lock: Mutex<()>,
     action_sequence: AtomicU64,
     shutdown_receiver: watch::Receiver<bool>,
     store_monitor: Mutex<Option<JoinHandle<()>>>,
@@ -359,6 +361,7 @@ impl NotificationService {
             waiters: Mutex::new(HashMap::new()),
             request_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
             delivery_lock: Mutex::new(()),
+            jp_pipeline_lock: Mutex::new(()),
             action_sequence: AtomicU64::new(1),
             shutdown_receiver,
             store_monitor: Mutex::new(None),
@@ -438,15 +441,21 @@ impl NotificationService {
 
     async fn run_store_monitors(&self) {
         let (confirmed, delivery) = watch::channel(None);
-        tokio::join!(self.run_android_monitor(confirmed), async {
-            if self.storage.is_configured() {
-                tokio::join!(
-                    self.run_android_delivery(delivery),
-                    self.run_store_monitor(StorePlatform::Ios),
-                    store_shadow::run(&self.http, &self.storage, self.shutdown_receiver.clone()),
-                );
-            }
-        },);
+        let pipeline = confirmed.subscribe();
+        tokio::join!(
+            self.run_android_monitor(confirmed),
+            self.run_jp_production_pipeline(pipeline),
+            self.run_jp_test_pipeline(),
+            async {
+                if self.storage.is_configured() {
+                    tokio::join!(
+                        self.run_android_delivery(delivery),
+                        self.run_store_monitor(StorePlatform::Ios),
+                        store_shadow::run(&self.http, &self.storage, self.shutdown_receiver.clone()),
+                    );
+                }
+            },
+        );
     }
 
     async fn run_android_monitor(&self, confirmed: watch::Sender<Option<AndroidDelivery>>) {

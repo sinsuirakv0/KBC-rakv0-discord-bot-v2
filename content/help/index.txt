@@ -17,6 +17,6 @@ o.push   通知関係
 o.maint  Botメンテナー設定
 o.settings 統合設定画面
 o.botstatus Bot稼働状況
-o.bc-update JP版の更新監視
+o.bc-update JP版の更新監視・本番配布テスト
 
 詳しい使い方は o.<command> help で表示できます。```

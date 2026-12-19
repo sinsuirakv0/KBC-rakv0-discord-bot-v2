@@ -141,6 +141,7 @@ cargo test --workspace
 | `GITHUB_DATA_REPO` | 条件付き | 通知設定保存先のprivate Repository |
 | `GITHUB_DATA_BRANCH` | いいえ | 保存先branch。既定は`main` |
 | `GITHUB_DATA_TOKEN` | 条件付き | 保存先RepositoryのContents read/write Token |
+| `BC_UPDATE_ACTIONS_TOKEN` | 条件付き | APK・assets・Webの3リポジトリのActions read/write Token（JP配布・テストに必要） |
 | `EVENT_UPDATE_SECRET` | いいえ | 外部更新受信を有効化する共有Secret |
 | `EVENT_UPDATE_PORT` | いいえ | HTTP受信Port。既定は`PORT`または`3000` |
 | `EVENT_UPDATE_HOST` | いいえ | HTTP listen host。既定は`0.0.0.0` |
