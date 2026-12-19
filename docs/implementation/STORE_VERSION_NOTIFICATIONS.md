@@ -61,3 +61,15 @@ https://apps.apple.com/jp/app/id547145938
 ## 既知の境界
 
 Google Playには他社Appの公開Versionを取得する公式APIがないため、公開Pageが利用するRPC schemaへ依存する。schema変更はbackoff付きErrorとして扱い、誤ったVersionを通知しない。Apple側もStoreの公開反映より先に検知することはできない。したがって「配信後できるだけ早く」は満たすが、Store内部で公開される前の検知は保証しない。
+
+## JP Android の読み取り専用照合
+
+通常通知とは別に、公開ストア版と Android 通知の保存版を通常 60 秒間隔で
+比較します。稼働ログの `bc-update-shadow` に初回・変化・15 分ごとの状態を
+記録します。保存版がない環境は `no-baseline`、取得が一致しない場合は
+`store-unconfirmed` です。版の先行を報告する前にストア版を再確認します。
+ログは Bot の既存通知の保存版との比較であり、旧 GitHub Actions の結果とは
+別途、版と時刻を照合します。
+
+この照合はログ出力専用です。Android の検知通知とモード切替は `o.bc-update` の監視が担当します。
+ログ照合を停止するには `BC_UPDATE_SHADOW=off` を指定して再起動します。
