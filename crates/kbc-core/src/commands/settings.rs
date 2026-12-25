@@ -1442,6 +1442,10 @@ fn notification_key(category: NotificationCategory) -> &'static str {
         NotificationCategory::Notice => "notice",
         NotificationCategory::UpdateAndroid => "android",
         NotificationCategory::UpdateIos => "ios",
+        NotificationCategory::AbyssBorder => "abyssborder-jp",
+        NotificationCategory::AbyssBorderEn => "abyssborder-en",
+        NotificationCategory::AbyssBorderKr => "abyssborder-kr",
+        NotificationCategory::AbyssBorderTw => "abyssborder-tw",
     }
 }
 
@@ -1452,6 +1456,10 @@ fn notification_label(category: NotificationCategory) -> &'static str {
         NotificationCategory::Notice => "notice更新通知",
         NotificationCategory::UpdateAndroid => "Android版更新通知",
         NotificationCategory::UpdateIos => "iOS版更新通知",
+        NotificationCategory::AbyssBorder => "グランドアビスボーダー JP",
+        NotificationCategory::AbyssBorderEn => "グランドアビスボーダー EN",
+        NotificationCategory::AbyssBorderKr => "グランドアビスボーダー KR",
+        NotificationCategory::AbyssBorderTw => "グランドアビスボーダー TW",
     }
 }
 

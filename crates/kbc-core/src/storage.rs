@@ -59,9 +59,33 @@ pub(crate) enum NotificationCategory {
     Notice,
     UpdateAndroid,
     UpdateIos,
+    AbyssBorder,
+    AbyssBorderEn,
+    AbyssBorderKr,
+    AbyssBorderTw,
 }
 
 impl NotificationCategory {
+    pub(crate) fn for_region(region: crate::commands::abyss_model::Region) -> Self {
+        use crate::commands::abyss_model::Region;
+        match region {
+            Region::Jp => Self::AbyssBorder,
+            Region::En => Self::AbyssBorderEn,
+            Region::Kr => Self::AbyssBorderKr,
+            Region::Tw => Self::AbyssBorderTw,
+        }
+    }
+    pub(crate) fn border_region(self) -> Option<crate::commands::abyss_model::Region> {
+        use crate::commands::abyss_model::Region;
+        match self {
+            Self::AbyssBorder => Some(Region::Jp),
+            Self::AbyssBorderEn => Some(Region::En),
+            Self::AbyssBorderKr => Some(Region::Kr),
+            Self::AbyssBorderTw => Some(Region::Tw),
+            _ => None,
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Skd => "skd",
@@ -69,6 +93,10 @@ impl NotificationCategory {
             Self::Notice => "notice",
             Self::UpdateAndroid => "update android",
             Self::UpdateIos => "update ios",
+            Self::AbyssBorder => "abyssborder jp",
+            Self::AbyssBorderEn => "abyssborder en",
+            Self::AbyssBorderKr => "abyssborder kr",
+            Self::AbyssBorderTw => "abyssborder tw",
         }
     }
 }

@@ -183,6 +183,7 @@ impl AppRuntime {
                 Arc::clone(&storage),
                 Arc::clone(&tasks),
             ),
+            notifications.border_source(),
         )
         .map_err(|error| RuntimeError::CommandRegistration(error.to_string()))?;
         let role_panel = RolePanelService::new(Arc::clone(&storage));

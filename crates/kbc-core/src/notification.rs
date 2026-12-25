@@ -100,6 +100,8 @@ pub(crate) struct DetectionEvent {
     source: Option<ScheduleSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     store_update: Option<StoreUpdate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    abyss_border: Option<crate::commands::abyss_model::Feed>,
 }
 
 impl DetectionEvent {
@@ -124,6 +126,7 @@ impl DetectionEvent {
                 previous_version: previous_version.to_owned(),
                 version: version.to_owned(),
             }),
+            abyss_border: None,
         }
     }
 
@@ -154,6 +157,9 @@ impl DetectionEvent {
         {
             return Err(StorageError::new("invalid-event-types"));
         }
+        if self.category.border_region().is_none() && self.abyss_border.is_some() {
+            return Err(StorageError::new("unexpected-abyss-border"));
+        }
         if matches!(
             self.category,
             NotificationCategory::UpdateAndroid | NotificationCategory::UpdateIos
@@ -170,6 +176,20 @@ impl DetectionEvent {
                     != Some(CmpOrdering::Greater)
             {
                 return Err(StorageError::new("invalid-store-update"));
+            }
+            return Ok(());
+        }
+        if self.category.border_region().is_some() {
+            if self.store_update.is_some()
+                || self.phase != DetectionPhase::Detected
+                || !self.types.is_empty()
+                || self.source.is_some()
+                || !self
+                    .abyss_border
+                    .as_ref()
+                    .is_some_and(|feed| feed.valid(Utc::now().timestamp_millis()))
+            {
+                return Err(StorageError::new("invalid-abyss-border"));
             }
             return Ok(());
         }
@@ -341,6 +361,7 @@ pub(crate) struct NotificationService {
     action_sequence: AtomicU64,
     shutdown_receiver: watch::Receiver<bool>,
     store_monitor: Mutex<Option<JoinHandle<()>>>,
+    border_source: Arc<crate::commands::abyssborder::BorderSource>,
 }
 
 impl NotificationService {
@@ -356,7 +377,8 @@ impl NotificationService {
             http: Arc::clone(&http),
             store_http,
             android: Arc::new(BcUpdateMonitor::default()),
-            skd: SkdDataSource::new(http),
+            skd: SkdDataSource::new(Arc::clone(&http)),
+            border_source: Arc::new(crate::commands::abyssborder::BorderSource::new(http)),
             action_sender,
             waiters: Mutex::new(HashMap::new()),
             request_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
@@ -384,6 +406,10 @@ impl NotificationService {
         Ok(())
     }
 
+    pub(crate) fn border_source(&self) -> Arc<crate::commands::abyssborder::BorderSource> {
+        Arc::clone(&self.border_source)
+    }
+
     pub(crate) fn android_monitor(&self) -> Arc<BcUpdateMonitor> {
         Arc::clone(&self.android)
     }
@@ -401,6 +427,9 @@ impl NotificationService {
     pub(crate) async fn submit(&self, value: Value) -> Result<(), NotificationError> {
         let submitted_at = Instant::now();
         let event = DetectionEvent::parse(value)?;
+        if event.category.border_region().is_some() {
+            return Err(NotificationError::new("invalid-event"));
+        }
         let event_id = event.event_id.clone();
         let category = event.category.label();
         let phase = event.phase.label();
@@ -451,6 +480,7 @@ impl NotificationService {
                     tokio::join!(
                         self.run_android_delivery(delivery),
                         self.run_store_monitor(StorePlatform::Ios),
+                        self.run_abyss_border(),
                         store_shadow::run(
                             &self.http,
                             &self.storage,
@@ -460,6 +490,88 @@ impl NotificationService {
                 }
             },
         );
+    }
+
+    // 共有JSONを読み取り、1時間単位の既存通知レコードで配送を重複排除する。
+    async fn run_abyss_border(&self) {
+        use crate::commands::abyss_model::{HOUR_MS, Region, source_url};
+        let mut shutdown = self.shutdown_receiver.clone();
+        let mut last_hour = [-1; 4];
+        loop {
+            let hour = Utc::now().timestamp_millis() / HOUR_MS;
+            if source_url().is_some() && last_hour.iter().any(|value| *value != hour) {
+                let result = async {
+                    let subscriptions = self
+                        .storage
+                        .subscriptions()
+                        .await
+                        .map_err(storage_failure)?;
+                    let regions: Vec<_> = Region::ALL
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(index, region)| {
+                            last_hour[*index] != hour
+                                && subscriptions.iter().any(|sub| {
+                                    sub.category == NotificationCategory::for_region(*region)
+                                })
+                        })
+                        .collect();
+                    if regions.is_empty() {
+                        return Ok(());
+                    }
+                    let feeds = self
+                        .border_source
+                        .get()
+                        .await
+                        .map_err(|_| NotificationError::new("abyss-border-source"))?;
+                    for (index, region) in regions {
+                        let state = feeds.state(region);
+                        // 開催期間外・未計測は登録を残して次の公開を待つ。
+                        let Some(feed) = state.snapshot.as_ref().filter(|feed| {
+                            state.active && feed.current.observed_at_ms / HOUR_MS == hour
+                        }) else {
+                            continue;
+                        };
+                        let event = DetectionEvent {
+                            version: 1,
+                            event_id: format!(
+                                "abyss-border:{}:{}:{hour}",
+                                region.key(),
+                                feed.ranking_id
+                            ),
+                            category: NotificationCategory::for_region(region),
+                            phase: DetectionPhase::Detected,
+                            detected_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                            types: Vec::new(),
+                            source: None,
+                            store_update: None,
+                            abyss_border: Some(feed.clone()),
+                        };
+                        let delivered = {
+                            let _delivery = self.delivery_lock.lock().await;
+                            self.deliver(event).await
+                        };
+                        match delivered {
+                            Ok(()) => last_hour[index] = hour,
+                            Err(error) => {
+                                eprintln!("Abyss border {} notification: {error}", region.key())
+                            }
+                        }
+                    }
+                    Ok::<(), NotificationError>(())
+                };
+                if let Err(error) = tokio::select! {
+                    _ = wait_for_shutdown(&mut shutdown) => return,
+                    value = result => value,
+                } {
+                    eprintln!("Abyss border notification: {error}");
+                }
+            }
+            tokio::select! {
+                _ = sleep(Duration::from_secs(60)) => {},
+                _ = wait_for_shutdown(&mut shutdown) => return,
+            }
+        }
     }
 
     async fn run_android_monitor(&self, confirmed: watch::Sender<Option<AndroidDelivery>>) {
@@ -1425,6 +1537,9 @@ fn format_detection(
     event: &DetectionEvent,
     include_types: bool,
 ) -> Result<String, NotificationError> {
+    if let (Some(feed), Some(region)) = (&event.abyss_border, event.category.border_region()) {
+        return Ok(feed.format(region, feed.current.observed_at_ms));
+    }
     let detected_at = format_detected_at(&event.detected_at)?;
     if let Some(update) = &event.store_update {
         let platform = match event.category {
@@ -1448,7 +1563,12 @@ fn format_detection(
         NotificationCategory::Skd => "**スケジュール更新**",
         NotificationCategory::Ad => "adの更新を検知",
         NotificationCategory::Notice => "popup_noticeの更新を検知",
-        NotificationCategory::UpdateAndroid | NotificationCategory::UpdateIos => {
+        NotificationCategory::UpdateAndroid
+        | NotificationCategory::UpdateIos
+        | NotificationCategory::AbyssBorder
+        | NotificationCategory::AbyssBorderEn
+        | NotificationCategory::AbyssBorderKr
+        | NotificationCategory::AbyssBorderTw => {
             return Err(NotificationError::new("invalid-event"));
         }
     };
@@ -1657,6 +1777,7 @@ mod tests {
                 types: Vec::new(),
                 source: None,
                 store_update: None,
+                abyss_border: None,
             },
             deliveries: vec![DeliveryRecord::pending(channel_id.to_owned())],
             detail_contents: Some(vec!["first".to_owned(), "second".to_owned()]),

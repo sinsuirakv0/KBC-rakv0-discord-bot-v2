@@ -37,6 +37,7 @@ impl CommandRuntime {
         bot_status: Arc<BotStatusService>,
         ffmpeg_path: Option<PathBuf>,
         bc_update: BcUpdateCommand,
+        border_source: Arc<crate::commands::abyssborder::BorderSource>,
     ) -> Result<Self, CommandRuntimeInitializationError> {
         Ok(Self {
             registry: CommandRegistry::new(built_in_commands(
@@ -49,6 +50,7 @@ impl CommandRuntime {
                 bot_status,
                 ffmpeg_path,
                 bc_update,
+                border_source,
             )?)?,
         })
     }

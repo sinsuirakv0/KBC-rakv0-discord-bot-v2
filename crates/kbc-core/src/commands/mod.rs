@@ -1,5 +1,7 @@
 ﻿//! 組み込みCommandを登録する。
 
+pub(crate) mod abyss_model;
+pub(crate) mod abyssborder;
 pub(crate) mod bc_update;
 pub(crate) mod botstatus;
 pub(crate) mod common;
@@ -52,6 +54,7 @@ pub(crate) fn built_in_commands(
     bot_status: Arc<BotStatusService>,
     ffmpeg_path: Option<PathBuf>,
     bc_update: bc_update::BcUpdateCommand,
+    border_source: Arc<abyssborder::BorderSource>,
 ) -> Result<Vec<Box<dyn Command>>, MissingCommandContent> {
     let mut commands: Vec<Box<dyn Command>> = content
         .responses()
@@ -65,6 +68,13 @@ pub(crate) fn built_in_commands(
         .ok_or(MissingCommandContent::HelpIndex)?;
     commands.push(Box::new(HelpCommand::new(help_index)));
     commands.push(Box::new(bc_update));
+    commands.push(Box::new(abyssborder::AbyssBorderCommand::new(
+        content
+            .help("abyssborder")
+            .ok_or(MissingCommandContent::CommandHelp("abyssborder"))?,
+        border_source,
+        Arc::clone(&storage),
+    )));
     let club_help = content
         .help("niseclub")
         .ok_or(MissingCommandContent::CommandHelp("niseclub"))?;
