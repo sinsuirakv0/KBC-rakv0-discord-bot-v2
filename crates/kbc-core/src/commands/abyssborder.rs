@@ -63,6 +63,16 @@ impl BorderSource {
     }
 }
 
+fn publication_key_access(guild_id: Option<&str>, user_id: &str) -> Result<(), &'static str> {
+    if guild_id.is_some() {
+        return Err("共有キーの発行はBotとのDMで実行してください。");
+    }
+    if !is_bot_administrator(user_id) {
+        return Err("BOT管理者のみ発行できます。");
+    }
+    Ok(())
+}
+
 pub(super) struct AbyssBorderCommand {
     metadata: CommandMetadata,
     help: String,
@@ -76,7 +86,7 @@ impl AbyssBorderCommand {
             metadata: CommandMetadata {
                 name: "abyssborder".into(),
                 aliases: Vec::new(),
-                guild_only: true,
+                guild_only: false,
             },
             help: help.into(),
             source,
@@ -85,6 +95,17 @@ impl AbyssBorderCommand {
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> String {
+        if matches!(args, [one] if one.eq_ignore_ascii_case("key")) {
+            if let Err(message) = publication_key_access(ctx.guild_id(), ctx.user_id()) {
+                return message.into();
+            }
+            return crate::url_key::abyss_publish_key(Utc::now().timestamp_millis())
+                .map(|key| format!("ボーダー共有用キー（2時間有効・転送禁止）\n{key}"))
+                .unwrap_or_else(|| "共有キーの発行設定が未設定です。".into());
+        }
+        if ctx.guild_id().is_none() {
+            return self.help.clone();
+        }
         let command = parse_args(args);
         let (region, enabled) = match command {
             BorderCommand::Show(region) => {
@@ -144,5 +165,16 @@ impl Command for AbyssBorderCommand {
                 content,
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn abyss_publication_key_is_admin_dm_only() {
+        let admin = "1447045405257760820";
+        assert!(super::publication_key_access(None, admin).is_ok());
+        assert!(super::publication_key_access(Some("guild"), admin).is_err());
+        assert!(super::publication_key_access(None, "not-an-admin").is_err());
     }
 }

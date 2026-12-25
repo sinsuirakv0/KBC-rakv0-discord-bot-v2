@@ -40,3 +40,6 @@ Discordでは既存NotificationService・Guild設定Storage・配送記録を共
 
 ## 検証
 4地域コマンド・開催期間外表示・差分計算の2テストをRust 1.98.0で確認。共通JSONの本番公開・実トークへの送信・公式ランキングへの通信は未実施。
+
+## Web共有キー
+Discord Bot v2とのDMでBOT管理者のみが `o.abyssborder key` を実行できる。既存 `URLKEY_SECRET` を既存クラブ用とは別用途のHMAC-SHA256に用いて、2時間有効の専用キーを発行する。サーバー内ではキーを表示しない。Webの共有JSON自動保存欄へ入力し、通常の手動ボーダー確認完了時に更新を依頼する。ランキングへの追加送信は行わない。

@@ -2,3 +2,4 @@
 o.abyssborder set [jp/en/kr/tw] 毎時00分の通知を登録（BOT管理者のみ）
 o.abyssborder del [jp/en/kr/tw] 指定地域の通知を停止（BOT管理者のみ）
 地域省略時はjp。開催期間外は待機して再開時に自動復帰します。
+o.abyssborder key Discord BotとのDMで共有キーを発行（BOT管理者のみ・2時間有効）

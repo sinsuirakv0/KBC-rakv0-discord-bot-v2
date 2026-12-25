@@ -1,5 +1,6 @@
 ﻿import {
   Client,
+  ChannelType,
   Events,
   GatewayIntentBits,
   MessageFlags,
@@ -111,6 +112,7 @@ export class DiscordAdapter {
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.DirectMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMessageReactions,
       ],
@@ -192,6 +194,11 @@ export class DiscordAdapter {
 
   private readonly handleMessageCreate = (message: Message): void => {
     if (message.author.bot || this.isStopping) {
+      return;
+    }
+    // DMでは専用キー発行のコマンドだけを受け付ける。通常のコマンドは引き続きサーバー内限定。
+    if (!message.guildId && (message.channel.type !== ChannelType.DM ||
+        !/^o\.abyssborder\s+key$/i.test(message.content.trim()))) {
       return;
     }
     this.dispatchEvent(createMessageCreateEvent(message));
