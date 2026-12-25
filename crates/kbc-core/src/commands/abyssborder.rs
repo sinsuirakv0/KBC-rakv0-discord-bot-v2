@@ -24,6 +24,14 @@ impl BorderSource {
     }
 
     pub(crate) async fn get(&self) -> Result<RegionalFeed, &'static str> {
+        self.fetch(false).await
+    }
+
+    pub(crate) async fn get_hourly(&self) -> Result<RegionalFeed, &'static str> {
+        self.fetch(true).await
+    }
+
+    async fn fetch(&self, force: bool) -> Result<RegionalFeed, &'static str> {
         let url = source_url().ok_or("共通ボーダーデータ取得先が未設定です。")?;
         let mut cache = self.cache.lock().await;
         if let Some((fetched, result)) = cache.as_ref() {
@@ -32,7 +40,7 @@ impl BorderSource {
             } else {
                 60_000
             };
-            if fetched.elapsed() < Duration::from_millis(ttl) {
+            if !force && fetched.elapsed() < Duration::from_millis(ttl) {
                 return result.clone();
             }
         }
@@ -111,7 +119,7 @@ impl AbyssBorderCommand {
         };
         match self.storage.set_subscription(subscription, enabled).await {
             Ok(()) if enabled => format!(
-                "{}: 1時間ごとのボーダー通知を登録しました。開催期間外は待機します。",
+                "{}: 毎時00分のボーダー通知を登録しました。開催期間外は待機します。",
                 region.key().to_ascii_uppercase()
             ),
             Ok(()) => format!(

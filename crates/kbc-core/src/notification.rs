@@ -494,12 +494,16 @@ impl NotificationService {
 
     // 共有JSONを読み取り、1時間単位の既存通知レコードで配送を重複排除する。
     async fn run_abyss_border(&self) {
-        use crate::commands::abyss_model::{HOUR_MS, Region, source_url};
+        use crate::commands::abyss_model::{Region, hourly_slot, source_url, until_next_hour};
         let mut shutdown = self.shutdown_receiver.clone();
-        let mut last_hour = [-1; 4];
+        let mut last_hour = -1;
         loop {
-            let hour = Utc::now().timestamp_millis() / HOUR_MS;
-            if source_url().is_some() && last_hour.iter().any(|value| *value != hour) {
+            let slot = hourly_slot(Utc::now().timestamp_millis());
+            if let Some(hour) = slot
+                .filter(|hour| *hour != last_hour)
+                .filter(|_| source_url().is_some())
+            {
+                last_hour = hour;
                 let result = async {
                     let subscriptions = self
                         .storage
@@ -508,12 +512,10 @@ impl NotificationService {
                         .map_err(storage_failure)?;
                     let regions: Vec<_> = Region::ALL
                         .into_iter()
-                        .enumerate()
-                        .filter(|(index, region)| {
-                            last_hour[*index] != hour
-                                && subscriptions.iter().any(|sub| {
-                                    sub.category == NotificationCategory::for_region(*region)
-                                })
+                        .filter(|region| {
+                            subscriptions.iter().any(|sub| {
+                                sub.category == NotificationCategory::for_region(*region)
+                            })
                         })
                         .collect();
                     if regions.is_empty() {
@@ -521,15 +523,16 @@ impl NotificationService {
                     }
                     let feeds = self
                         .border_source
-                        .get()
+                        .get_hourly()
                         .await
                         .map_err(|_| NotificationError::new("abyss-border-source"))?;
-                    for (index, region) in regions {
+                    for region in regions {
+                        if hourly_slot(Utc::now().timestamp_millis()) != Some(hour) {
+                            break;
+                        }
                         let state = feeds.state(region);
                         // 開催期間外・未計測は登録を残して次の公開を待つ。
-                        let Some(feed) = state.snapshot.as_ref().filter(|feed| {
-                            state.active && feed.current.observed_at_ms / HOUR_MS == hour
-                        }) else {
+                        let Some(feed) = state.snapshot.as_ref().filter(|_| state.active) else {
                             continue;
                         };
                         let event = DetectionEvent {
@@ -552,7 +555,7 @@ impl NotificationService {
                             self.deliver(event).await
                         };
                         match delivered {
-                            Ok(()) => last_hour[index] = hour,
+                            Ok(()) => {}
                             Err(error) => {
                                 eprintln!("Abyss border {} notification: {error}", region.key())
                             }
@@ -568,7 +571,7 @@ impl NotificationService {
                 }
             }
             tokio::select! {
-                _ = sleep(Duration::from_secs(60)) => {},
+                _ = sleep(Duration::from_millis(until_next_hour(Utc::now().timestamp_millis()))) => {},
                 _ = wait_for_shutdown(&mut shutdown) => return,
             }
         }
@@ -875,6 +878,14 @@ impl NotificationService {
         let mut failed = false;
         let mut reconciliation = false;
         for (channel_index, channel_id) in channels.iter().enumerate() {
+            if event_id.starts_with("abyss-border:")
+                && !crate::commands::abyss_model::event_in_slot(
+                    &event_id,
+                    Utc::now().timestamp_millis(),
+                )
+            {
+                break;
+            }
             let role_ids = subscriptions
                 .iter()
                 .find(|subscription| {
@@ -1336,6 +1347,11 @@ impl NotificationService {
         event_id: &str,
         action: CoreActionData,
     ) -> Result<ActionOutcome, NotificationError> {
+        if event_id.starts_with("abyss-border:")
+            && !crate::commands::abyss_model::event_in_slot(event_id, Utc::now().timestamp_millis())
+        {
+            return Err(NotificationError::new("abyss-border-slot-expired"));
+        }
         let sequence = self.action_sequence.fetch_add(1, Ordering::Relaxed);
         let action_id = ActionId::new(format!("notification:{sequence}"));
         let request_id = RequestId::new(format!("notification:{event_id}"));
