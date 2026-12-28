@@ -18,6 +18,7 @@ pub(crate) mod skd;
 mod st;
 mod static_response;
 mod tut;
+mod userrank;
 mod ut;
 
 use std::path::PathBuf;
@@ -106,6 +107,13 @@ pub(crate) fn built_in_commands(
         .help("botstatus")
         .ok_or(MissingCommandContent::CommandHelp("botstatus"))?;
     commands.push(Box::new(BotStatusCommand::new(bot_status_help, bot_status)));
+    let userrank_help = content
+        .help("userrank")
+        .ok_or(MissingCommandContent::CommandHelp("userrank"))?;
+    commands.push(Box::new(userrank::UserRankCommand::new(
+        userrank_help,
+        Arc::clone(&http),
+    )));
     let item_help = content
         .help("item")
         .ok_or(MissingCommandContent::CommandHelp("item"))?;
