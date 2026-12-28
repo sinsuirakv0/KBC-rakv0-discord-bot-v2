@@ -13,6 +13,7 @@ o.asset  アセット関係のURL
 o.sale   saleスケジュールと詳細
 o.gatya  gatyaスケジュールと詳細
 o.item   itemスケジュールと詳細
+o.userrank ユーザーランク報酬
 o.eventdata 公式イベントデータのURL・ファイル取得
 o.push   通知関係
 o.maint  Botメンテナー設定
