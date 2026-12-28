@@ -58,4 +58,4 @@ gatyaのformat_ratesへsuper_rare（激レア）を追加。モデルとJSONに�
 
 `UserRankCommand::execute` → `fetch` → `model::Data::parse` → 一覧のPickerまたはdetail。Pickerは既存Session Managerで選択・終了・編集を行い、確定時にfetchを再実行。公開中の `jp/Integrated-data/Data/rankGift.csv`、`res/GatyaitemName.csv`、`res/rankGiftMessage.tsv` を共通HttpService経由で毎回再取得し、キャッシュは作らない。報酬ID/数量のペアを終端-1まで取り出し、ランク昇順に並べる。通常IDは名称CSVの0始まり行、特殊IDは同じランクの達成文から上限・コンボ解放を読み、不明IDは数値で表示する。LINE版とページ・名称解釈を揃える。Adapter、Protocol、依存ライブラリの変更なし。
 
-実アセット確認: 355報酬ランク、10〜30000、15ページ。特殊報酬53行を解釈。Rustビルドと実Discord反応・送信は未確認。
+実アセット確認: 355報酬ランク、10〜30000、15ページ。特殊報酬53行を解釈。既存GitHub ActionsのRust整形・Clippy・workspaceテスト・TypeScript型検査・Protocol差分確認は成功。実Discord反応・送信は未確認。
