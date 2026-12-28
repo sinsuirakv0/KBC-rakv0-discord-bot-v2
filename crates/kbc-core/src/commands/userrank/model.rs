@@ -92,9 +92,7 @@ impl Data {
             if cells.len() < 4 || cells.len() % 2 != 0 || cells.last() != Some(&"-1") {
                 return Err("Invalid rankGift row");
             }
-            let rank = number(cells[0])
-                .filter(|n| *n > 0)
-                .ok_or("Invalid rank")?;
+            let rank = number(cells[0]).filter(|n| *n > 0).ok_or("Invalid rank")?;
             let mut rewards = Vec::new();
             let mut special = Vec::new();
             for pair in cells[1..cells.len() - 1].chunks_exact(2) {
@@ -168,7 +166,10 @@ impl Data {
 // 表示文から分類と最終上限の事実だけを抽出する。増加数をアイテム個数として表示しない。
 fn special_label(description: &str) -> Option<String> {
     if description.contains("にゃんコンボ") {
-        let count: String = description.chars().take_while(char::is_ascii_digit).collect();
+        let count: String = description
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
         return Some(if count.is_empty() {
             "にゃんコンボ解放".into()
         } else {

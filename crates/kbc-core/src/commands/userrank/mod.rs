@@ -85,7 +85,10 @@ fn detail(
     push_chunked(
         &mut output,
         channel,
-        &format!("ユーザーランク報酬 {start}〜{end}\n{}", data.range(start, end)),
+        &format!(
+            "ユーザーランク報酬 {start}〜{end}\n{}",
+            data.range(start, end)
+        ),
         "text",
     )?;
     Ok(output)
